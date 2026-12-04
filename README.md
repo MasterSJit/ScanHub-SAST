@@ -19,6 +19,10 @@ Opens http://127.0.0.1:8765 (local only).
 2. New project: name, reports folder, then drop a WAR / JAR / EAR / APK / ZIP (or type a file/folder path).
 3. Tick Semgrep / CodeQL / SonarQube, edit the commands if you want, press Run scan.
 
+## Optional: Snyk Code (fourth scanner)
+
+Tick "snyk (cloud)" next to the other scanners. It needs the Snyk CLI (`brew install snyk-cli` or `npm install -g snyk`) and a free Snyk account (`snyk auth` once). **Snyk Code uploads the source code to Snyk's cloud**, so ScanHub asks you to confirm every time. Do not use it on client code you are not allowed to upload.
+
 ## What you get in the reports folder
 
 ```

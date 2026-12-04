@@ -49,7 +49,7 @@ IS_WIN = os.name == "nt"
 LINE_TOL = 3  # findings in the same file within this many lines count as the same issue
 STEPS = ["prepare", "semgrep", "codeql", "sonarqube", "report"]
 DEFAULT_CFG = {
-    "semgrep": "", "codeql": "", "sonar_scanner": "", "jadx": "",
+    "semgrep": "", "codeql": "", "sonar_scanner": "", "jadx": "", "snyk": "",
     "semgrep_configs": "p/security-audit,p/owasp-top-ten",
     "sonar_url": "http://localhost:9000", "sonar_token": "",
     "sonar_mode": "",  # docker | direct | external ("" = not chosen yet)
@@ -101,12 +101,12 @@ def EXTRA_BIN_DIRS():
 
 
 def find_tool(kind):
-    key = {"semgrep": "semgrep", "codeql": "codeql", "sonar": "sonar_scanner", "jadx": "jadx"}[kind]
+    key = {"semgrep": "semgrep", "codeql": "codeql", "sonar": "sonar_scanner", "jadx": "jadx", "snyk": "snyk"}[kind]
     p = (CFG.get(key) or "").strip()
     if p and Path(p).is_file():
         return p
     names = {"semgrep": ["semgrep"], "codeql": ["codeql"],
-             "sonar": ["sonar-scanner", "sonar-scanner.bat"], "jadx": ["jadx", "jadx.bat"]}[kind]
+             "sonar": ["sonar-scanner", "sonar-scanner.bat"], "jadx": ["jadx", "jadx.bat"], "snyk": ["snyk", "snyk.cmd"]}[kind]
     for n in names:
         w = shutil.which(n)
         if w:
@@ -438,6 +438,7 @@ def default_cmds(prj=None):
         "codeql": (f"{{codeql}} database create {{db}} --language={cq_lang} --source-root {{scan}} --overwrite{cq_mode}\n"
                    f"{{codeql}} database analyze {{db}} {cq_suite} --format=sarif-latest --output {{out}} --threads=0"),
         "sonarqube": sonar,
+        "snyk": "{snyk} code test {scan} --sarif-file-output={out}",  # optional: uploads the code to Snyk's cloud
     }
 
 
@@ -475,6 +476,28 @@ def do_semgrep(job, prj, ctx, out, work):
     run_lines(job, tpl, v, str(ctx["scan"]), ok=(0, 1))
     if not out.exists():
         raise Fail("Semgrep produced no report file")
+
+
+def do_snyk(job, prj, ctx, out, work):
+    tpl, exe = get_tpl(prj, "snyk"), find_tool("snyk")
+    if "{snyk}" in tpl and not exe:
+        raise Skip("Snyk CLI not found. Install it (brew install snyk-cli, or npm install -g snyk), run 'snyk auth' once, "
+                   "or set its path in Settings.")
+    v = {"snyk": exe, "scan": ctx["scan"], "out": out, "work": work, "name": prj["name"]}
+    job.log("Note: Snyk Code uploads the source code to Snyk's cloud for analysis.", "warn")
+    try:
+        run_lines(job, tpl, v, str(ctx["scan"]), ok=(0, 1))  # snyk: 0 = no issues, 1 = issues found
+    except Fail as e:
+        recent = " ".join(l[1] for l in job.lines[-25:]).lower()
+        if "authenticat" in recent or "snyk-0005" in recent or "api token" in recent or "snyk auth" in recent:
+            raise Fail("Snyk is not logged in. Run 'snyk auth' once in a terminal (it opens your browser), then run again.")
+        if "not enabled" in recent or "snyk code is" in recent:
+            raise Fail("Snyk Code is not enabled for your Snyk account. Turn it on in the Snyk web settings (Settings > Snyk Code).")
+        if "code 3" in str(e):
+            raise Fail("Snyk found no supported source files to test.")
+        raise
+    if not out.exists():
+        raise Fail("Snyk produced no report file.")
 
 
 LANGS = {"java-kotlin": (".java", ".kt"), "javascript-typescript": (".js", ".jsx", ".ts", ".tsx", ".mjs"),
@@ -639,7 +662,7 @@ def parse_semgrep(path, base):
     return out
 
 
-def parse_sarif(path, base):
+def parse_sarif(path, base, tool="CodeQL"):
     d = json.loads(Path(path).read_text("utf-8"))
     out = []
     for run in d.get("runs", []):
@@ -658,7 +681,7 @@ def parse_sarif(path, base):
             except (TypeError, ValueError):
                 sev = {"error": "High", "warning": "Medium", "note": "Low"}.get(res.get("level", rule.get("defaultConfiguration", {}).get("level")), "Info")
             pl = ((res.get("locations") or [{}])[0]).get("physicalLocation", {})
-            out.append(mk("CodeQL", rid, pl.get("artifactLocation", {}).get("uri"), pl.get("region", {}).get("startLine"),
+            out.append(mk(tool, rid, pl.get("artifactLocation", {}).get("uri"), pl.get("region", {}).get("startLine"),
                           sev, res.get("message", {}).get("text"), cwes(props.get("tags"), rid), base))
     return out
 
@@ -711,15 +734,18 @@ def compare(allf):
     return common, unique
 
 
-TOOLS = ["Semgrep", "CodeQL", "SonarQube"]
+TOOLS = ["Semgrep", "CodeQL", "SonarQube", "Snyk"]
 E = html.escape
 
 
 def build_report(prj, dest, name, files, base, job):
-    parsers = {"Semgrep": parse_semgrep, "CodeQL": parse_sarif, "SonarQube": parse_sonar}
+    parsers = {"Semgrep": parse_semgrep, "CodeQL": parse_sarif, "SonarQube": parse_sonar,
+               "Snyk": lambda p, b: parse_sarif(p, b, "Snyk")}
     allf, counts = [], {}
     for t in TOOLS:
-        p = dest / files[t]
+        p = dest / files[t] if t in files else None
+        if p is None:
+            continue
         if p.exists():
             try:
                 items = parsers[t](p, base)
@@ -730,6 +756,9 @@ def build_report(prj, dest, name, files, base, job):
     if not counts:
         raise Skip("No scanner reports found to compare.")
     common, unique = compare(allf)
+    shown = [t for t in TOOLS if t in counts or t != "Snyk"]  # Snyk only appears when it was run
+    ths = "".join(f"<th>{t}</th>" for t in shown)
+    empty_c, empty_u = f"<tr><td colspan={5 + len(shown)}>None</td></tr>", "<tr><td colspan=6>None</td></tr>"
     with open(dest / f"{name}_comparison.csv", "w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
         w.writerow(["Category", "File", "Line", "Severity", "Found by", "Rules", "Message"])
@@ -740,14 +769,14 @@ def build_report(prj, dest, name, files, base, job):
             w.writerow(["UNIQUE", x["file"], x["line"], x["sev"], x["tool"], x["rule"], x["msg"]])
     badge = lambda s: f'<span class="b {s}">{s}</span>'
     cards = "".join(f'<div class="card"><b>{counts[t]}</b><span>{t}</span></div>' if t in counts else
-                    f'<div class="card off"><b>-</b><span>{t} (no report)</span></div>' for t in TOOLS)
+                    f'<div class="card off"><b>-</b><span>{t} (no report)</span></div>' for t in shown)
     cards += f'<div class="card ok"><b>{len(common)}</b><span>Common</span></div><div class="card warn"><b>{len(unique)}</b><span>Unique</span></div>'
     crow = ""
     for i, c in enumerate(common, 1):
         tl = sorted({x["tool"] for x in c})
-        cells = "".join("<td>" + ("<br>".join(f"{E(x['rule'])}" for x in c if x["tool"] == t) or "-") + "</td>" for t in TOOLS)
+        cells = "".join("<td>" + ("<br>".join(f"{E(x['rule'])}" for x in c if x["tool"] == t) or "-") + "</td>" for t in shown)
         crow += (f"<tr><td>{i}</td><td>{E(c[0]['file'])}:{c[0]['line']}</td>"
-                 f"<td>{badge(min((x['sev'] for x in c), key=SEV_RANK.get))}</td><td>{len(tl)}/3 {E(', '.join(tl))}</td>{cells}"
+                 f"<td>{badge(min((x['sev'] for x in c), key=SEV_RANK.get))}</td><td>{len(tl)}/{len(shown)} {E(', '.join(tl))}</td>{cells}"
                  f"<td>{E(c[0]['msg'])}</td></tr>")
     urow = "".join(f"<tr><td>{i}</td><td>{E(x['tool'])}</td><td>{badge(x['sev'])}</td><td>{E(x['rule'])}</td>"
                    f"<td>{E(x['file'])}:{x['line']}</td><td>{E(x['msg'])}</td></tr>" for i, x in enumerate(unique, 1))
@@ -763,9 +792,9 @@ th{{background:#f6f8fa}}.b{{padding:1px 8px;border-radius:10px;color:#fff;font-s
 <div class=cards>{cards}</div>
 <input id=q placeholder="Filter tables..." oninput="f()">
 <h2>Common findings (reported by 2 or more tools)</h2>
-<table id=t1><tr><th>#</th><th>File:Line</th><th>Severity</th><th>Found by</th><th>Semgrep</th><th>CodeQL</th><th>SonarQube</th><th>Message</th></tr>{crow or '<tr><td colspan=8>None</td></tr>'}</table>
+<table id=t1><tr><th>#</th><th>File:Line</th><th>Severity</th><th>Found by</th>{ths}<th>Message</th></tr>{crow or empty_c}</table>
 <h2>Unique findings (reported by only one tool)</h2>
-<table id=t2><tr><th>#</th><th>Tool</th><th>Severity</th><th>Rule</th><th>File:Line</th><th>Message</th></tr>{urow or '<tr><td colspan=6>None</td></tr>'}</table>
+<table id=t2><tr><th>#</th><th>Tool</th><th>Severity</th><th>Rule</th><th>File:Line</th><th>Message</th></tr>{urow or empty_u}</table>
 <script>function f(){{var q=document.getElementById('q').value.toLowerCase();document.querySelectorAll('table tr:not(:first-child)').forEach(function(r){{r.style.display=r.textContent.toLowerCase().indexOf(q)<0?'none':''}})}}</script>"""
     (dest / f"{name}_combined_report.html").write_text(page, "utf-8")
     job.log(f"Report: {len(common)} common, {len(unique)} unique findings -> {name}_combined_report.html")
@@ -777,14 +806,15 @@ def pipeline(pid, sel, report_only):
     dest = Path(prj["dest"])
     name = safe(prj["name"])
     work = dest / f"{name}_work"
-    files = {"Semgrep": f"{name}_semgrep.json", "CodeQL": f"{name}_codeql.sarif", "SonarQube": f"{name}_sonarqube.json"}
+    files = {"Semgrep": f"{name}_semgrep.json", "CodeQL": f"{name}_codeql.sarif", "SonarQube": f"{name}_sonarqube.json",
+             "Snyk": f"{name}_snyk.sarif"}
     try:
         dest.mkdir(parents=True, exist_ok=True)
         work.mkdir(exist_ok=True)
         job.logfile = open(dest / f"{name}_scan.log", "a", encoding="utf-8")
         job.cancel = False
         job.running = True
-        wanted = ["report"] if report_only else ["prepare"] + [s for s in ("semgrep", "codeql", "sonarqube") if s in sel] + ["report"]
+        wanted = ["report"] if report_only else ["prepare"] + [s for s in ("semgrep", "codeql", "sonarqube", "snyk") if s in sel] + ["report"]
         job.steps = {s: "pending" for s in wanted}
         job.log(f"===== Scan started: {prj['name']} ({src_label(prj)}) - ScanHub {VERSION} =====")
         job.log("Detected: " + detect_profile(get_sources(prj))["label"])
@@ -823,6 +853,8 @@ def pipeline(pid, sel, report_only):
                 attempt("codeql", lambda: do_codeql(job, prj, ctx, dest / files["CodeQL"], work))
             if "sonarqube" in sel:
                 attempt("sonarqube", lambda: do_sonar(job, prj, ctx, dest / files["SonarQube"], work))
+            if "snyk" in sel:
+                attempt("snyk", lambda: do_snyk(job, prj, ctx, dest / files["Snyk"], work))
         attempt("report", lambda: build_report(prj, dest, name, files, ctx["scan"], job))
         job.log("===== Finished =====" if not job.cancel else "===== Cancelled =====")
     except Exception as e:
@@ -858,6 +890,7 @@ SONAR_DL = "https://binaries.sonarsource.com/Distribution/sonarqube/"
 LINKS = {"codeql": "https://github.com/github/codeql-action/releases (download the codeql bundle for your system, unpack it, add the codeql folder to PATH)",
          "sonar-scanner": "https://docs.sonarsource.com/sonarqube-server/latest/analyzing-source-code/scanners/sonarscanner/ (unzip, add bin to PATH)",
          "jadx": "https://github.com/skylot/jadx/releases (unzip, add bin to PATH)",
+         "snyk": "https://docs.snyk.io/snyk-cli/install-or-update-the-snyk-cli (then run 'snyk auth' once)",
          "docker": "https://www.docker.com/products/docker-desktop/ (install and start Docker Desktop)"}
 
 
@@ -906,8 +939,8 @@ def setup_info(mode=None):
     pip = [sys.executable, "-m", "pip", "install", "--user", "semgrep"]
     steps = []
 
-    def add(sid, title, present, cmd=None, manual=None, internal=False):
-        steps.append({"id": sid, "title": title, "present": bool(present), "cmd": cmd, "internal": internal,
+    def add(sid, title, present, cmd=None, manual=None, internal=False, optional=False):
+        steps.append({"id": sid, "title": title, "present": bool(present), "cmd": cmd, "internal": internal, "optional": optional,
                       "manual": manual or ("" if cmd or internal else LINKS.get(sid, ""))})
 
     add("semgrep", "Semgrep", find_tool("semgrep"), pip if not (brew and OSNAME == "mac") else [brew, "install", "semgrep"])
@@ -920,6 +953,9 @@ def setup_info(mode=None):
         None if brew else (LINKS["sonar-scanner"] if OSNAME != "mac" else "Install Homebrew from https://brew.sh, then reopen Setup"))
     add("jadx", "jadx (decompiler for APK / JAR / WAR)", find_tool("jadx"), [brew, "install", "jadx"] if brew else None,
         None if brew else (LINKS["jadx"] if OSNAME != "mac" else "Install Homebrew from https://brew.sh, then reopen Setup"))
+    npm = shutil.which("npm")
+    add("snyk", "Snyk CLI - optional; Snyk Code uploads your code to Snyk's cloud. After installing run 'snyk auth' once", find_tool("snyk"),
+        [brew, "install", "snyk-cli"] if brew else ([npm, "install", "-g", "snyk"] if npm else None), None, optional=True)
     if mode == "docker":
         add("docker", "Docker", shutil.which("docker"), None, LINKS["docker"])
     if mode == "direct":
@@ -1182,7 +1218,7 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/api/config":
             c = {k: v for k, v in CFG.items() if k != "sonar_token"}
             c["sonar_token_set"] = bool(CFG["sonar_token"])
-            c["found"] = {k: find_tool(k) for k in ("semgrep", "codeql", "sonar", "jadx")}
+            c["found"] = {k: find_tool(k) for k in ("semgrep", "codeql", "sonar", "jadx", "snyk")}
             c["build"] = version_line()
             c["sonar_status"] = sonar_status()
             return self.send(c)
@@ -1312,6 +1348,8 @@ class H(BaseHTTPRequestHandler):
                     d = default_cmds(prj)
                     prj["cmds"] = {k: v.strip() for k, v in b["cmds"].items() if k in d and v.strip() and v.strip() != d[k].strip()}
                     save_projects()
+                if "snyk" in b.get("steps", []) and not b.get("report_only") and not b.get("snyk_ack"):
+                    return self.err("Snyk Code uploads source code to Snyk's cloud. Confirm that in the app before running it.")
                 job.running = True
                 threading.Thread(target=pipeline, args=(pid, b.get("steps", []), bool(b.get("report_only"))), daemon=True).start()
                 return self.send({"ok": True})
@@ -1411,7 +1449,7 @@ const $=s=>document.querySelector(s);
 const h=(t,a,...c)=>{const e=document.createElement(t);for(const k in a||{})k.startsWith('on')?e[k]=a[k]:e.setAttribute(k,a[k]);c.flat().forEach(x=>e.append(x));return e};
 async function api(p,b){const r=await fetch(p,b===undefined?{}:{method:'POST',headers:{'X-ScanHub':'1','Content-Type':'application/json'},body:JSON.stringify(b)});const d=await r.json();if(d.error){alert(d.error);throw d.error}return d}
 let P=[],cur=null,es=null,n=0,follow=true,pending=null;
-const STEPS=['prepare','semgrep','codeql','sonarqube','report'];
+const STEPS=['prepare','semgrep','codeql','sonarqube','snyk','report'];
 
 async function load(keep){P=await api('/api/projects');renderList();if(cur&&!P.find(p=>p.snap.id==cur))cur=null;if(!keep)show(cur||(P[0]&&P[0].snap.id))}
 function renderList(){const l=$('#list');l.replaceChildren(...P.map(p=>h('div',{class:'proj'+(p.snap.id==cur?' on':''),onclick:()=>show(p.snap.id)},p.name,h('small',{},p.snap.running?'running...':(p.last?'last: '+p.last.time:'not run yet')))))}
@@ -1434,7 +1472,7 @@ async function openSetup(mode){
     radio('direct','Direct install - download SonarQube (about 1 GB) and run it on this computer, needs Java 17+'),
     radio('external','I run it myself / it is on another server - ScanHub will not start it (set the URL in Settings)'),
     h('div',{style:'margin-top:10px;color:#d7dde4'},'Steps (tick what you want ScanHub to do):'),
-    ...s.steps.map(x=>{const can=!!(x.cmd||x.internal);const a={type:'checkbox',id:'st_'+x.id};if(!x.present&&can)a.checked='';if(!can)a.disabled='';const cb=h('input',a);sIds.push(x.id);
+    ...s.steps.map(x=>{const can=!!(x.cmd||x.internal);const a={type:'checkbox',id:'st_'+x.id};if(!x.present&&can&&!x.optional)a.checked='';if(!can)a.disabled='';const cb=h('input',a);sIds.push(x.id);
       return h('div',{class:'srow'},cb,h('div',{},h('span',{},x.title+'  '),h('span',{class:x.present?'ok':'bad'},x.present?'✓ ready':(x.id==='codeql-packs'?'':'✗ missing')),h('span',{id:'ss_'+x.id,class:'muted'}),
         ...(x.id==='codeql-packs'&&x.cmd?[h('div',{},h('small',{},'packs, comma separated:'),h('input',{type:'text',id:'packs',value:'java',style:'width:260px;margin-top:3px'}))]:[]),
         ...(x.cmd&&x.id!=='codeql-packs'?[h('small',{},'$ '+x.cmd.join(' '))]:[]),...(x.internal?[h('small',{},x.id==='sonar-install'?'downloads from binaries.sonarsource.com, checks the checksum, unpacks':(s.mode==='docker'?'docker start / docker run sonarqube:community':'runs the SonarQube start script in the background'))]:[]),
@@ -1462,12 +1500,12 @@ function show(id){
   drop.ondragover=e=>{e.preventDefault();drop.classList.add('over')};drop.ondragleave=()=>drop.classList.remove('over');
   drop.ondrop=e=>{e.preventDefault();drop.classList.remove('over');e.dataTransfer.files.length&&upAll(p.snap.id,[...e.dataTransfer.files],drop)};
   const sp=h('textarea',{rows:Math.max(2,Math.min(6,(p.sources||[]).length+1)),spellcheck:'false',placeholder:'Sources, one file or folder path per line'});sp.value=(p.sources||(p.source?[p.source]:[])).join('\n');sp.style.color='#d7dde4';
-  const cb=k=>{const i=h('input',{type:'checkbox',checked:'',id:'c_'+k});return h('label',{style:'margin:0;color:inherit'},i,' '+k)};
+  const cb=(k,on=true)=>{const a={type:'checkbox',id:'c_'+k};if(on)a.checked='';return h('label',{style:'margin:0;color:inherit',title:k=='snyk'?'Snyk Code uploads the source code to Snyk\'s cloud':''},h('input',a),' '+k+(k=='snyk'?' (cloud)':''))};
   m.replaceChildren(
     h('div',{class:'row'},h('b',{style:'font-size:16px'},p.name),h('span',{class:'sp',style:'flex:1'}),h('button',{class:'g',onclick:async()=>{if(confirm('Remove this project from the list? (files stay on disk)')){await api('/api/delete',{id});cur=null;load()}}},'Remove')),
     h('div',{class:'muted'},'Reports folder: '+p.dest),drop,
     h('div',{class:'row'},sp,h('button',{class:'g',onclick:async()=>{await api('/api/source',{id,source:sp.value});await load(1);show(id)}},'Set sources')),
-    h('div',{class:'row'},cb('semgrep'),cb('codeql'),cb('sonarqube'),h('button',{id:'run',onclick:()=>run(id,false)},'▶ Run scan'),h('button',{id:'rep',class:'g',onclick:()=>run(id,true)},'Report only'),h('button',{id:'stop',class:'r',onclick:()=>api('/api/cancel',{id})},'Stop')),
+    h('div',{class:'row'},cb('semgrep'),cb('codeql'),cb('sonarqube'),cb('snyk',false),h('button',{id:'run',onclick:()=>run(id,false)},'▶ Run scan'),h('button',{id:'rep',class:'g',onclick:()=>run(id,true)},'Report only'),h('button',{id:'stop',class:'r',onclick:()=>api('/api/cancel',{id})},'Stop')),
     cmdPanel(id),h('div',{id:'steps',class:'row'}),h('div',{id:'files',class:'row'}),
     h('div',{class:'row'},h('b',{},'Live log'),h('label',{style:'margin:0'},h('input',{type:'checkbox',checked:'',onchange:e=>follow=e.target.checked}),' follow'),h('button',{class:'g',onclick:()=>$('#log').replaceChildren()},'Clear')),
     h('div',{id:'log'}));
@@ -1496,10 +1534,12 @@ function cmdPanel(id){
   api('/api/cmds?id='+id).then(c=>{
     $('#det').textContent=c.detected?'Detected: '+c.detected+' - commands below are set from this (editing a command overrides it; changing the sources regenerates them).':'Add a source and the commands adapt to what is detected.';
     c.vars.forEach(v=>{const t='{'+v+'}';const ch=h('span',{class:'pill',draggable:'true',style:'cursor:grab'},t);ch.ondragstart=e=>e.dataTransfer.setData('text/plain',t);ch.onclick=()=>ins(t);chips.append(ch)});
-    ['semgrep','codeql','sonarqube'].forEach(k=>{const ta=h('textarea',{id:'t_'+k,rows:k=='codeql'?3:2,spellcheck:'false'});ta.value=c.cmds[k];ta.onfocus=()=>lastTa=ta;
+    ['semgrep','codeql','sonarqube','snyk'].forEach(k=>{const ta=h('textarea',{id:'t_'+k,rows:k=='codeql'?3:2,spellcheck:'false'});ta.value=c.cmds[k];ta.onfocus=()=>lastTa=ta;
       box.append(h('div',{class:'row',style:'margin-top:8px'},h('b',{},k),h('button',{class:'g',onclick:()=>{ta.value=c.defaults[k]}},'Reset to default')),ta)})});
   return d}
-async function run(id,ro){const steps=['semgrep','codeql','sonarqube'].filter(k=>$('#c_'+k).checked);const cmds={};['semgrep','codeql','sonarqube'].forEach(k=>{const t=$('#t_'+k);if(t)cmds[k]=t.value});await api('/api/run',{id,steps,report_only:ro,cmds})}
+async function run(id,ro){const all=['semgrep','codeql','sonarqube','snyk'];const steps=all.filter(k=>$('#c_'+k).checked);
+  if(steps.includes('snyk')&&!ro&&!confirm('Snyk Code uploads your source code to Snyk\'s cloud servers for analysis.\nDo not use it on client code you are not allowed to upload.\n\nRun Snyk anyway?'))return;
+  const cmds={};all.forEach(k=>{const t=$('#t_'+k);if(t)cmds[k]=t.value});await api('/api/run',{id,steps,report_only:ro,cmds,snyk_ack:true})}
 async function upAll(id,files,box){for(const f of files)await up(id,f,box)}
 function up(id,file,box){return new Promise(res=>{const x=new XMLHttpRequest();x.open('POST','/api/upload?id='+id+'&name='+encodeURIComponent(file.name));x.setRequestHeader('X-ScanHub','1');
   x.upload.onprogress=e=>box&&(box.textContent='Uploading '+file.name+' '+Math.round(e.loaded*100/e.total)+'%');

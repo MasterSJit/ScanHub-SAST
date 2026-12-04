@@ -14,6 +14,18 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.4.0] - 2026-12-04
+Optional Snyk Code as a fourth scanner.
+### Added
+- Snyk Code scanner (off by default, marked "cloud"): runs `snyk code test` and writes `<name>_snyk.sarif`. Its findings join the Common / Unique comparison; the report gets a Snyk column only when Snyk was run, and "Found by" shows N/4.
+- Snyk uploads source code to Snyk's cloud, so ScanHub asks for confirmation each time and the server refuses a Snyk run without it.
+- Setup dialog has an optional Snyk CLI step (brew install snyk-cli, or npm install -g snyk). `snyk auth` must be run once by you.
+- Clear messages when Snyk is not logged in, Snyk Code is not enabled, or no supported files were found.
+### Changed
+- New settings key: snyk (path to the CLI, auto-found when on PATH).
+### Deploy notes
+None
+
 ## [0.3.0] - 2026-12-04
 First-run Setup wizard and a SonarQube start command, for Mac, Windows and Linux.
 ### Added
