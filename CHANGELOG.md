@@ -14,6 +14,17 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.5.0] - 2026-12-04
+Light and dark themes and a redesigned, animated interface.
+### Added
+- Light / dark mode with a toggle in the header; follows the system setting on first visit and remembers your choice.
+- Animations: cards rise in, dialogs pop with a blurred backdrop, a moving bar under the header while a scan runs, spinning "running" step pills, floating drop zone, fading log lines, hover lifts. All switched off automatically for people who prefer reduced motion.
+- Empty-state screen with a New project button.
+### Changed
+- Redesigned layout: glass header with logo, project cards with status dots, the project page split into Sources / Scan / Live log cards, softer status chips and pills, restyled terminal-like log, dialogs, buttons and inputs. Works on narrow screens too.
+### Deploy notes
+None
+
 ## [0.4.0] - 2026-12-04
 Optional Snyk Code as a fourth scanner.
 ### Added
