@@ -1400,41 +1400,101 @@ class Server(ThreadingHTTPServer):
 
 INDEX = r"""<!doctype html><html><head><meta charset=utf-8><title>ScanHub</title>
 <meta name=viewport content="width=device-width,initial-scale=1">
+<script>(function(){try{var t=localStorage.getItem('sh-theme');if(!t)t=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';document.documentElement.dataset.theme=t}catch(e){document.documentElement.dataset.theme='dark'}})()</script>
 <style>
-*{box-sizing:border-box}body{margin:0;font:14px system-ui,sans-serif;background:#0f1419;color:#d7dde4}
-header{display:flex;align-items:center;gap:12px;padding:10px 16px;background:#161b22;border-bottom:1px solid #2a313a}
-header h1{font-size:16px;margin:0}header .sp{flex:1}.chip{font-size:12px;padding:2px 8px;border-radius:10px;background:#1f6f43}.chip.no{background:#7d2b2b}
-.wrap{display:flex;height:calc(100vh - 47px)}aside{width:230px;border-right:1px solid #2a313a;padding:10px;overflow:auto}
-main{flex:1;padding:14px;overflow:auto;display:flex;flex-direction:column;gap:10px;min-width:0}
-button{background:#2b6cb0;color:#fff;border:0;border-radius:6px;padding:7px 12px;cursor:pointer;font:inherit}button.g{background:#2a313a}button.r{background:#a33}button:disabled{opacity:.5;cursor:default}
-input[type=text],input[type=password]{width:100%;padding:7px;background:#0b0f14;border:1px solid #2a313a;color:inherit;border-radius:6px;font:inherit}
-.proj{padding:8px;border-radius:6px;cursor:pointer;margin-top:6px;border:1px solid transparent}.proj:hover{background:#1c232c}.proj.on{border-color:#2b6cb0;background:#1c232c}.proj small{display:block;color:#8b98a5}
-#drop{border:2px dashed #3a4450;border-radius:10px;padding:18px;text-align:center;color:#8b98a5;cursor:pointer}#drop.over{border-color:#2b6cb0;background:#14202e}
-.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.pill{padding:3px 10px;border-radius:10px;background:#2a313a;font-size:12px}
-.pill.running{background:#b7791f;animation:p 1s infinite}.pill.done{background:#1f6f43}.pill.failed{background:#a33}.pill.skipped{background:#5a6572}@keyframes p{50%{opacity:.5}}
-#log{flex:1;min-height:260px;background:#0b0f14;border:1px solid #2a313a;border-radius:8px;padding:8px;overflow:auto;font:12px ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-all}
-.srow{display:flex;gap:8px;align-items:flex-start;margin:6px 0;color:#d7dde4}.srow small{display:block;color:#8b98a5;font:11px ui-monospace,Menlo,Consolas,monospace}.ok{color:#3fb950}.bad{color:#ff7b72}
-.l-err{color:#ff7b72}.l-warn{color:#e3b341}.l-step{color:#58a6ff;font-weight:bold}.l-cmd{color:#7ee787}
-textarea{width:100%;padding:7px;background:#0b0f14;border:1px solid #2a313a;color:#7ee787;border-radius:6px;font:12px ui-monospace,Menlo,Consolas,monospace}
-a{color:#58a6ff}dialog{background:#161b22;color:inherit;border:1px solid #2a313a;border-radius:10px;width:min(480px,92vw)}dialog::backdrop{background:#0008}
-label{display:block;margin:10px 0 4px;color:#8b98a5;font-size:12px}.muted{color:#8b98a5}
+:root{--ease:cubic-bezier(.2,.8,.2,1);--r:14px;--a1:#6d7cff;--a2:#9b5cf6}
+:root[data-theme=dark]{color-scheme:dark;--bg:#0a0d14;--bg2:#10141d;--card:#131825;--line:#212a3a;--line2:#2f3b50;--text:#e7ebf3;--muted:#8793a7;--glass:rgba(14,18,28,.72);
+ --in:#0b0f17;--ok:#34d399;--okbg:rgba(52,211,153,.12);--bad:#f87171;--badbg:rgba(248,113,113,.12);--warn:#fbbf24;--warnbg:rgba(251,191,36,.12);--info:#7aa2ff;--shadow:0 10px 30px rgba(0,0,0,.35);
+ --log:#080b11;--logt:#c5cddb;--code:#7ee0a8;--glow:rgba(109,124,255,.35);--blob1:rgba(109,124,255,.12);--blob2:rgba(155,92,246,.10)}
+:root[data-theme=light]{color-scheme:light;--bg:#f3f5fb;--bg2:#ffffff;--card:#ffffff;--line:#e4e8f1;--line2:#ced6e5;--text:#18202f;--muted:#64708a;--glass:rgba(255,255,255,.78);
+ --in:#f6f8fc;--ok:#0f9d58;--okbg:rgba(15,157,88,.10);--bad:#d92d20;--badbg:rgba(217,45,32,.09);--warn:#b45309;--warnbg:rgba(180,83,9,.10);--info:#3b5bdb;--shadow:0 8px 24px rgba(30,45,90,.08);
+ --log:#f7f9fd;--logt:#2b3548;--code:#0b7a45;--glow:rgba(79,107,255,.28);--blob1:rgba(109,124,255,.14);--blob2:rgba(155,92,246,.10)}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,system-ui,sans-serif;background:var(--bg);color:var(--text);-webkit-font-smoothing:antialiased;transition:background .3s,color .3s;
+ background-image:radial-gradient(900px 500px at 8% -10%,var(--blob1),transparent 60%),radial-gradient(800px 500px at 100% 0%,var(--blob2),transparent 60%);background-attachment:fixed}
+header,aside,.card,input,textarea,button,dialog,.proj,#log,.chip{transition:background-color .3s,border-color .3s,color .3s,box-shadow .25s,transform .2s var(--ease)}
+header{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:12px;padding:10px 18px;background:var(--glass);backdrop-filter:saturate(1.5) blur(14px);-webkit-backdrop-filter:saturate(1.5) blur(14px);border-bottom:1px solid var(--line)}
+header::after{content:"";position:absolute;left:0;bottom:-1px;height:2px;width:100%;opacity:0;background:linear-gradient(90deg,transparent,var(--a1),var(--a2),transparent);background-size:50% 100%;background-repeat:no-repeat;transition:opacity .3s}
+body.busy header::after{opacity:1;animation:sweep 1.3s linear infinite}
+@keyframes sweep{from{background-position:-60% 0}to{background-position:160% 0}}
+.brand{display:flex;align-items:center;gap:10px}.logo{width:28px;height:28px;border-radius:9px;display:grid;place-items:center;color:#fff;font-weight:700;font-size:15px;background:linear-gradient(135deg,var(--a1),var(--a2));box-shadow:0 4px 14px var(--glow)}
+header h1{font-size:16px;margin:0;font-weight:650;letter-spacing:.2px}header .sp{flex:1}
+.chip{font-size:12px;padding:3px 10px;border-radius:999px;background:var(--okbg);color:var(--ok);border:1px solid transparent;font-weight:500}.chip:hover{transform:translateY(-1px)}
+.chip.no{background:var(--badbg);color:var(--bad)}.chip[onclick],.chip[style*=pointer]{cursor:pointer}
+.chip.no[style*=pointer]{animation:ping 2.4s ease-out infinite}@keyframes ping{0%{box-shadow:0 0 0 0 var(--badbg)}70%{box-shadow:0 0 0 8px transparent}100%{box-shadow:0 0 0 0 transparent}}
+.wrap{display:flex;min-height:calc(100vh - 53px)}
+aside{width:250px;flex:none;border-right:1px solid var(--line);padding:14px;background:var(--glass);position:sticky;top:53px;height:calc(100vh - 53px);overflow:auto}
+main{flex:1;padding:20px 24px 40px;display:flex;flex-direction:column;gap:16px;min-width:0;max-width:1200px}
+button{background:linear-gradient(135deg,var(--a1),var(--a2));color:#fff;border:0;border-radius:10px;padding:8px 14px;cursor:pointer;font:inherit;font-weight:550;box-shadow:0 2px 10px var(--glow)}
+button:hover:not(:disabled){transform:translateY(-1px);box-shadow:0 6px 18px var(--glow)}button:active:not(:disabled){transform:scale(.97)}
+button.g{background:var(--bg2);color:var(--text);border:1px solid var(--line2);box-shadow:none}button.g:hover:not(:disabled){border-color:var(--a1);box-shadow:0 4px 14px var(--glow)}
+button.r{background:var(--badbg);color:var(--bad);box-shadow:none;border:1px solid transparent}button.r:hover:not(:disabled){border-color:var(--bad);box-shadow:none}
+button:disabled{opacity:.45;cursor:default}button:focus-visible,input:focus-visible,textarea:focus-visible,summary:focus-visible{outline:2px solid var(--a1);outline-offset:2px}
+#themeBtn{padding:7px 9px;line-height:0}#themeBtn svg{width:17px;height:17px;transition:transform .5s var(--ease)}#themeBtn:hover svg{transform:rotate(25deg)}
+:root[data-theme=dark] .moon,:root[data-theme=light] .sun{display:none}
+input[type=text],input[type=password],textarea{width:100%;padding:9px 11px;background:var(--in);border:1px solid var(--line);color:var(--text);border-radius:10px;font:inherit}
+input[type=text]:focus,input[type=password]:focus,textarea:focus{border-color:var(--a1);box-shadow:0 0 0 3px var(--glow);outline:none}
+input[type=checkbox],input[type=radio]{accent-color:var(--a1);width:15px;height:15px;vertical-align:-3px;cursor:pointer}
+.proj{position:relative;padding:10px 12px 10px 16px;border-radius:12px;cursor:pointer;margin-top:8px;border:1px solid var(--line);background:var(--card);animation:rise .4s var(--ease) both}
+.proj:hover{transform:translateX(3px);border-color:var(--line2);box-shadow:var(--shadow)}
+.proj::before{content:"";position:absolute;left:0;top:10px;bottom:10px;width:3px;border-radius:3px;background:transparent;transition:background .25s}
+.proj.on{border-color:var(--a1);box-shadow:0 0 0 3px var(--glow)}.proj.on::before{background:linear-gradient(var(--a1),var(--a2))}
+.proj small{display:block;color:var(--muted);font-size:12px;margin-top:2px}.proj .dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--line2);margin-right:7px;vertical-align:1px}
+.proj .dot.run{background:var(--warn);animation:pulse 1.1s ease-in-out infinite}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:16px 18px;box-shadow:var(--shadow);display:flex;flex-direction:column;gap:12px;animation:rise .5s var(--ease) both}
+main>.card:nth-child(2){animation-delay:.06s}main>.card:nth-child(3){animation-delay:.12s}main>.card:nth-child(4){animation-delay:.18s}
+main>.card:last-child{flex:1;min-height:340px}
+.card h3{margin:0;font-size:12px;font-weight:650;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.title{font-size:20px;font-weight:650;letter-spacing:.2px}
+@keyframes rise{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+#drop,#nDrop{position:relative;border:1.5px dashed var(--line2);border-radius:12px;padding:22px 16px 18px;text-align:center;color:var(--muted);cursor:pointer;background:var(--in);transition:all .25s var(--ease)}
+#drop::before,#nDrop::before{content:"⬆";display:block;font-size:20px;margin-bottom:4px;color:var(--a1);animation:float 2.6s ease-in-out infinite}
+#drop:hover,#nDrop:hover{border-color:var(--a1);color:var(--text)}#drop.over,#nDrop.over{border-color:var(--a1);background:var(--glow);transform:scale(1.012);color:var(--text);box-shadow:0 0 0 4px var(--glow)}
+@keyframes float{50%{transform:translateY(-4px)}}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.row>label{margin:0}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:3px 11px;border-radius:999px;background:var(--in);border:1px solid var(--line);color:var(--muted);font-size:12px;font-weight:500;animation:pop .3s var(--ease) both}
+.pill.running{background:var(--warnbg);color:var(--warn);border-color:transparent}.pill.running::before{content:"";width:10px;height:10px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;animation:spin .7s linear infinite}
+.pill.done{background:var(--okbg);color:var(--ok);border-color:transparent}.pill.done::before{content:"✓"}
+.pill.failed{background:var(--badbg);color:var(--bad);border-color:transparent}.pill.failed::before{content:"✕"}.pill.skipped::before{content:"–"}
+@keyframes spin{to{transform:rotate(360deg)}}@keyframes pulse{50%{opacity:.35}}@keyframes pop{from{opacity:0;transform:scale(.85)}to{opacity:1;transform:none}}
+#log,#slog{flex:1;min-height:260px;max-height:62vh;background:var(--log);color:var(--logt);border:1px solid var(--line);border-radius:12px;padding:12px 14px;overflow:auto;font:12px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-all}
+#log>div,#slog>div{animation:fadein .25s ease both}@keyframes fadein{from{opacity:0;transform:translateX(-4px)}to{opacity:1;transform:none}}
+.l-err{color:var(--bad)}.l-warn{color:var(--warn)}.l-step{color:var(--info);font-weight:700;margin-top:6px}.l-cmd{color:var(--code)}
+::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-thumb{background:var(--line2);border-radius:10px;border:2px solid transparent;background-clip:content-box}::-webkit-scrollbar-thumb:hover{background:var(--muted);background-clip:content-box;border:2px solid transparent}
+.srow{display:flex;gap:10px;align-items:flex-start;margin:8px 0;color:var(--text);padding:8px 10px;border-radius:10px;transition:background .2s}.srow:hover{background:var(--in)}
+.srow small{display:block;color:var(--muted);font:11px ui-monospace,Menlo,Consolas,monospace;margin-top:2px}.ok{color:var(--ok)}.bad{color:var(--bad)}
+textarea{color:var(--code);font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;resize:vertical}
+a{color:var(--info);text-decoration:none;border-bottom:1px solid transparent;transition:border-color .2s}a:hover{border-bottom-color:currentColor}
+#files a{padding:2px 9px;border:1px solid var(--line);border-radius:8px;background:var(--in);font-size:12px}#files a:hover{border-color:var(--a1);transform:translateY(-1px)}
+details>summary{cursor:pointer;font-weight:600;list-style:none;display:flex;align-items:center;gap:8px;user-select:none}details>summary::before{content:"▸";color:var(--muted);transition:transform .25s var(--ease)}details[open]>summary::before{transform:rotate(90deg)}
+details>summary::-webkit-details-marker{display:none}
+dialog{background:var(--card);color:var(--text);border:1px solid var(--line2);border-radius:18px;width:min(520px,94vw);padding:20px 22px;box-shadow:0 30px 80px rgba(0,0,0,.45)}
+dialog[open]{animation:dpop .28s var(--ease)}dialog::backdrop{background:rgba(5,8,14,.55);backdrop-filter:blur(5px);animation:fadebd .25s ease}
+@keyframes dpop{from{opacity:0;transform:translateY(14px) scale(.96)}to{opacity:1;transform:none}}@keyframes fadebd{from{opacity:0}to{opacity:1}}
+dialog>form>b:first-child{font-size:16px;font-weight:650}
+label{display:block;margin:12px 0 5px;color:var(--muted);font-size:12px;font-weight:500}.muted{color:var(--muted)}
+.empty{margin:auto;text-align:center;padding:60px 20px;animation:rise .6s var(--ease) both;max-width:420px}
+.empty .big{font-size:46px;display:inline-grid;place-items:center;width:84px;height:84px;border-radius:26px;margin-bottom:14px;color:#fff;background:linear-gradient(135deg,var(--a1),var(--a2));box-shadow:0 14px 40px var(--glow);animation:float 3.2s ease-in-out infinite}
+.empty h2{margin:0 0 6px;font-size:20px}.empty p{margin:0 0 18px;color:var(--muted)}
+@media (max-width:820px){.wrap{flex-direction:column}aside{width:auto;position:static;height:auto;border-right:0;border-bottom:1px solid var(--line)}main{padding:14px}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
 </style></head><body>
-<header><h1>ScanHub</h1><span id=chips class=row></span><span class=sp></span><span class=muted id=ver title="About this build">v__VERSION__</span><button class=g onclick="openSetup()">Setup</button><button class=g onclick="openSettings()">Settings</button></header>
+<header><div class=brand><div class=logo>S</div><h1>ScanHub</h1></div><span id=chips class=row></span><span class=sp></span><span class=muted id=ver title="About this build">v__VERSION__</span><button class=g id=themeBtn onclick="toggleTheme()" title="Switch light / dark"><svg class=sun viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx=12 cy=12 r=4.2 /><path d="M12 2v2.5M12 19.5V22M4.2 4.2l1.8 1.8M18 18l1.8 1.8M2 12h2.5M19.5 12H22M4.2 19.8L6 18M18 6l1.8-1.8"/></svg><svg class=moon viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a6.7 6.7 0 0 0 9.8 9.8z"/></svg></button><button class=g onclick="openSetup()">Setup</button><button class=g onclick="openSettings()">Settings</button></header>
 <div class=wrap><aside><button style="width:100%" onclick="openNew()">+ New project</button><div id=list></div></aside>
-<main id=main><p class=muted>Create a project to begin.</p></main></div>
+<main id=main><div class=empty><div class=big>⌁</div><h2>No project yet</h2><p>Create a project, drop your WAR / JAR / APK and let Semgrep, CodeQL and SonarQube do the rest.</p><button onclick="openNew()">+ New project</button></div></main></div>
 
 <dialog id=dNew><form method=dialog onsubmit="return false"><b>New project</b>
 <label>Project name</label><input type=text id=nName>
 <label>Destination folder for reports (blank = ~/ScanHub/name)</label><input type=text id=nDest>
 <label>Sources: drop one or more WAR / JAR / EAR / APK / ZIP files, or type file/folder paths</label>
-<div id=nDrop style="border:2px dashed #3a4450;border-radius:8px;padding:14px;text-align:center;cursor:pointer" class=muted>Drop file here or click</div>
-<input type=file id=nFile hidden multiple><textarea id=nPath rows=2 placeholder="or paths, one per line: /path/to/app.war" style="margin-top:8px;color:#d7dde4"></textarea>
+<div id=nDrop class=muted>Drop file here or click</div>
+<input type=file id=nFile hidden multiple><textarea id=nPath rows=2 placeholder="or paths, one per line: /path/to/app.war" style="margin-top:8px"></textarea>
 <div class=row style="margin-top:14px;justify-content:flex-end"><button class=g onclick="dNew.close()">Cancel</button><button onclick="createProject()">Create</button></div></form></dialog>
 
 <dialog id=dSetup style="width:min(780px,95vw)"><form method=dialog onsubmit="return false"><b>Setup - install the tools and start SonarQube</b>
 <div id=setupBody class=muted style="margin-top:8px">Loading ...</div>
 <div class=row style="margin-top:12px"><button id=sRun onclick="runSetup()">Run selected</button><button id=sStart class=g onclick="startSonar()">Start SonarQube now</button><button id=sStop class=r onclick="api('/api/setup/cancel',{})">Stop</button><span class=sp style="flex:1"></span><button class=g onclick="closeSetup()">Close</button></div>
-<div id=slog style="margin-top:10px;height:200px;background:#0b0f14;border:1px solid #2a313a;border-radius:8px;padding:8px;overflow:auto;font:12px ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-all"></div></form></dialog>
+<div id=slog style="margin-top:12px;height:210px;flex:none;min-height:0"></div></form></dialog>
 
 <dialog id=dSet><form method=dialog onsubmit="return false"><b>Settings</b>
 <label>Semgrep path (blank = auto)</label><input type=text id=sSem><label>CodeQL path</label><input type=text id=sCq>
@@ -1452,7 +1512,7 @@ let P=[],cur=null,es=null,n=0,follow=true,pending=null;
 const STEPS=['prepare','semgrep','codeql','sonarqube','snyk','report'];
 
 async function load(keep){P=await api('/api/projects');renderList();if(cur&&!P.find(p=>p.snap.id==cur))cur=null;if(!keep)show(cur||(P[0]&&P[0].snap.id))}
-function renderList(){const l=$('#list');l.replaceChildren(...P.map(p=>h('div',{class:'proj'+(p.snap.id==cur?' on':''),onclick:()=>show(p.snap.id)},p.name,h('small',{},p.snap.running?'running...':(p.last?'last: '+p.last.time:'not run yet')))))}
+function renderList(){const l=$('#list');l.replaceChildren(...P.map(p=>h('div',{class:'proj'+(p.snap.id==cur?' on':''),style:'animation-delay:'+(P.indexOf(p)*.05)+'s',onclick:()=>show(p.snap.id)},h('span',{class:'dot'+(p.snap.running?' run':'')}),p.name,h('small',{},p.snap.running?'running...':(p.last?'last: '+p.last.time:'not run yet')))))}
 async function chips(){const c=await api('/api/config');const up=c.sonar_status==='UP';
   $('#chips').replaceChildren(...Object.entries(c.found).map(([k,v])=>h('span',{class:'chip'+(v?'':' no'),title:v||'not found'},k+(v?' ✓':' ✗'))),
     h('span',{class:'chip'+(up?'':' no'),style:'cursor:pointer',title:up?'SonarQube server is running':'SonarQube is not running - click to start it or open Setup',onclick:()=>sqClick(c)},'sonarqube server '+(up?'✓':'✗')));
@@ -1462,21 +1522,21 @@ let sMode=null,sES=null,sN=0,sIds=[];
 async function openSetup(mode){
   const s=await api('/api/setup'+(mode?'?mode='+mode:''));sMode=s.mode;sIds=[];
   const B=$('#setupBody');
-  const radio=(v,l)=>{const a={type:'radio',name:'smode',value:v};if(s.mode==v)a.checked='';const i=h('input',a);i.onchange=()=>openSetup(v);return h('label',{style:'display:block;margin:3px 0;color:#d7dde4;font-size:13px'},i,' '+l)};
+  const radio=(v,l)=>{const a={type:'radio',name:'smode',value:v};if(s.mode==v)a.checked='';const i=h('input',a);i.onchange=()=>openSetup(v);return h('label',{style:'display:block;margin:3px 0;color:var(--text);font-size:13px'},i,' '+l)};
   const low=s.disk.free_pct<15&&s.mode!=='external';
   B.replaceChildren(
     h('div',{},'This computer: '+s.os_label+'  |  Java: '+(s.java||'not found')+'  |  Docker: '+(s.docker?'found':'not found')+'  |  free disk: '+s.disk.free_gb+' GB ('+s.disk.free_pct+'%)'),
     ...(low?[h('div',{class:'bad',style:'margin-top:4px'},'Disk is more than 85% full. SonarQube\'s search engine would normally refuse to start; ScanHub switches its disk check off so it can, but free some space when you can.')]:[]),
-    h('div',{style:'margin-top:10px;color:#d7dde4'},'How should SonarQube run? (the scanners are installed directly in every case)'),
+    h('div',{style:'margin-top:10px;color:var(--text)'},'How should SonarQube run? (the scanners are installed directly in every case)'),
     radio('docker','Docker  - one container, easy to remove'+(s.docker?'':'  (Docker not found: install it first)')),
     radio('direct','Direct install - download SonarQube (about 1 GB) and run it on this computer, needs Java 17+'),
     radio('external','I run it myself / it is on another server - ScanHub will not start it (set the URL in Settings)'),
-    h('div',{style:'margin-top:10px;color:#d7dde4'},'Steps (tick what you want ScanHub to do):'),
+    h('div',{style:'margin-top:10px;color:var(--text)'},'Steps (tick what you want ScanHub to do):'),
     ...s.steps.map(x=>{const can=!!(x.cmd||x.internal);const a={type:'checkbox',id:'st_'+x.id};if(!x.present&&can&&!x.optional)a.checked='';if(!can)a.disabled='';const cb=h('input',a);sIds.push(x.id);
       return h('div',{class:'srow'},cb,h('div',{},h('span',{},x.title+'  '),h('span',{class:x.present?'ok':'bad'},x.present?'✓ ready':(x.id==='codeql-packs'?'':'✗ missing')),h('span',{id:'ss_'+x.id,class:'muted'}),
         ...(x.id==='codeql-packs'&&x.cmd?[h('div',{},h('small',{},'packs, comma separated:'),h('input',{type:'text',id:'packs',value:'java',style:'width:260px;margin-top:3px'}))]:[]),
         ...(x.cmd&&x.id!=='codeql-packs'?[h('small',{},'$ '+x.cmd.join(' '))]:[]),...(x.internal?[h('small',{},x.id==='sonar-install'?'downloads from binaries.sonarsource.com, checks the checksum, unpacks':(s.mode==='docker'?'docker start / docker run sonarqube:community':'runs the SonarQube start script in the background'))]:[]),
-        ...(!can&&!x.present?[h('small',{style:'color:#e3b341'},'install yourself: '+x.manual)]:[])))}));
+        ...(!can&&!x.present?[h('small',{style:'color:var(--warn)'},'install yourself: '+x.manual)]:[])))}));
   if(!$('#dSetup').open)$('#dSetup').showModal();
   $('#sStart').style.display=s.mode==='external'?'none':'';
   connectSetup()}
@@ -1493,22 +1553,25 @@ async function closeSetup(){if(sES){sES.close();sES=null}$('#dSetup').close();aw
 function show(id){
   cur=id;renderList();if(es){es.close();es=null}
   const m=$('#main');const p=P.find(x=>x.snap.id==id);
-  if(!p){m.replaceChildren(h('p',{class:'muted'},'Create a project to begin.'));return}
+  if(!p){m.replaceChildren(h('div',{class:'empty'},h('div',{class:'big'},'⌁'),h('h2',{},'No project yet'),h('p',{},'Create a project, drop your WAR / JAR / APK and let Semgrep, CodeQL and SonarQube do the rest.'),h('button',{onclick:openNew},'+ New project')));return}
   const drop=h('div',{id:'drop'},'Drop one or more WAR / JAR / EAR / APK / ZIP files here (or click) - they are added to the sources');
   const fi=h('input',{type:'file',hidden:'',multiple:''});
   drop.onclick=()=>fi.click();fi.onchange=()=>fi.files.length&&upAll(p.snap.id,[...fi.files],drop);
   drop.ondragover=e=>{e.preventDefault();drop.classList.add('over')};drop.ondragleave=()=>drop.classList.remove('over');
   drop.ondrop=e=>{e.preventDefault();drop.classList.remove('over');e.dataTransfer.files.length&&upAll(p.snap.id,[...e.dataTransfer.files],drop)};
-  const sp=h('textarea',{rows:Math.max(2,Math.min(6,(p.sources||[]).length+1)),spellcheck:'false',placeholder:'Sources, one file or folder path per line'});sp.value=(p.sources||(p.source?[p.source]:[])).join('\n');sp.style.color='#d7dde4';
+  const sp=h('textarea',{rows:Math.max(2,Math.min(6,(p.sources||[]).length+1)),spellcheck:'false',placeholder:'Sources, one file or folder path per line'});sp.value=(p.sources||(p.source?[p.source]:[])).join('\n');
   const cb=(k,on=true)=>{const a={type:'checkbox',id:'c_'+k};if(on)a.checked='';return h('label',{style:'margin:0;color:inherit',title:k=='snyk'?'Snyk Code uploads the source code to Snyk\'s cloud':''},h('input',a),' '+k+(k=='snyk'?' (cloud)':''))};
   m.replaceChildren(
-    h('div',{class:'row'},h('b',{style:'font-size:16px'},p.name),h('span',{class:'sp',style:'flex:1'}),h('button',{class:'g',onclick:async()=>{if(confirm('Remove this project from the list? (files stay on disk)')){await api('/api/delete',{id});cur=null;load()}}},'Remove')),
-    h('div',{class:'muted'},'Reports folder: '+p.dest),drop,
-    h('div',{class:'row'},sp,h('button',{class:'g',onclick:async()=>{await api('/api/source',{id,source:sp.value});await load(1);show(id)}},'Set sources')),
+  h('section',{class:'card'},
+    h('div',{class:'row'},h('div',{class:'title'},p.name),h('span',{class:'sp',style:'flex:1'}),h('button',{class:'g',onclick:async()=>{if(confirm('Remove this project from the list? (files stay on disk)')){await api('/api/delete',{id});cur=null;load()}}},'Remove')),
+    h('div',{class:'muted'},'Reports folder: '+p.dest),h('h3',{},'Sources'),drop,
+    h('div',{class:'row'},sp,h('button',{class:'g',onclick:async()=>{await api('/api/source',{id,source:sp.value});await load(1);show(id)}},'Set sources'))),
+  h('section',{class:'card'},h('h3',{},'Scan'),
     h('div',{class:'row'},cb('semgrep'),cb('codeql'),cb('sonarqube'),cb('snyk',false),h('button',{id:'run',onclick:()=>run(id,false)},'▶ Run scan'),h('button',{id:'rep',class:'g',onclick:()=>run(id,true)},'Report only'),h('button',{id:'stop',class:'r',onclick:()=>api('/api/cancel',{id})},'Stop')),
-    cmdPanel(id),h('div',{id:'steps',class:'row'}),h('div',{id:'files',class:'row'}),
-    h('div',{class:'row'},h('b',{},'Live log'),h('label',{style:'margin:0'},h('input',{type:'checkbox',checked:'',onchange:e=>follow=e.target.checked}),' follow'),h('button',{class:'g',onclick:()=>$('#log').replaceChildren()},'Clear')),
-    h('div',{id:'log'}));
+    cmdPanel(id)),
+  h('section',{class:'card'},h('div',{id:'steps',class:'row'}),h('div',{id:'files',class:'row'}),
+    h('div',{class:'row'},h('h3',{},'Live log'),h('label',{style:'margin:0'},h('input',{type:'checkbox',checked:'',onchange:e=>follow=e.target.checked}),' follow'),h('button',{class:'g',onclick:()=>$('#log').replaceChildren()},'Clear')),
+    h('div',{id:'log'})));
   setStatus(p.snap);n=0;connect(id)}
 
 function connect(id){
@@ -1520,11 +1583,13 @@ function connect(id){
   es.onerror=()=>{es.close();setTimeout(()=>cur==id&&connect(id),2000)}}
 
 function setStatus(s){
+  document.body.classList.toggle('busy',!!s.running);
   const st=$('#steps');if(!st)return;
   st.replaceChildren(...STEPS.filter(k=>s.steps[k]).map(k=>h('span',{class:'pill '+s.steps[k]},k+': '+s.steps[k])));
   const f=$('#files');f.replaceChildren(...(s.files.length?[h('span',{class:'muted'},'Files:')]:[]),...s.files.map(x=>h('a',{href:'/api/file?id='+s.id+'&name='+encodeURIComponent(x)+(x.endsWith('.html')?'&view=1':''),target:'_blank'},x)),...(s.sonar_link?[h('a',{href:s.sonar_link,target:'_blank'},'SonarQube dashboard ↗')]:[]));
   ['run','rep'].forEach(i=>$('#'+i)&&($('#'+i).disabled=s.running));$('#stop')&&($('#stop').disabled=!s.running)}
 
+function toggleTheme(){const r=document.documentElement;const n=r.dataset.theme==='dark'?'light':'dark';r.dataset.theme=n;try{localStorage.setItem('sh-theme',n)}catch(e){}}
 let lastTa=null;
 function ins(t){const ta=lastTa||$('#t_semgrep');if(!ta)return;const a=ta.selectionStart,b=ta.selectionEnd;ta.value=ta.value.slice(0,a)+t+ta.value.slice(b);ta.focus();ta.selectionStart=ta.selectionEnd=a+t.length}
 function cmdPanel(id){
