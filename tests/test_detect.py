@@ -97,3 +97,19 @@ class SnykTests(unittest.TestCase):
     def test_snyk_is_optional_in_setup(self):
         s = [x for x in sh.setup_info("external")["steps"] if x["id"] == "snyk"][0]
         self.assertTrue(s["optional"])
+
+
+class UpdateTests(unittest.TestCase):
+    def test_version_compare(self):
+        self.assertTrue(sh.vtuple("0.10.0") > sh.vtuple("0.9.9"))
+        self.assertFalse(sh.vtuple("0.5.1") > sh.vtuple("0.5.1"))
+
+    def test_update_may_only_touch_known_files(self):
+        for ok in ("scanhub.py", "VERSION", "tests/test_x.py", "scripts/a.sh"):
+            self.assertTrue(sh.ALLOWED_UPDATE.match(ok), ok)
+        for bad in ("../x.py", "/etc/passwd", "other.py", "scripts/../x.sh", "tests/sub/a.py"):
+            self.assertFalse(sh.ALLOWED_UPDATE.match(bad), bad)
+
+    def test_plain_http_refused(self):
+        with self.assertRaises(sh.Fail):
+            sh.upd_fetch("http://example.com/version.json")

@@ -14,6 +14,18 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.6.0] - 2026-12-04
+Collapsible sidebar and in-app updates.
+### Added
+- Collapsible sidebar: button in the header (or the [ key); collapsed it shows project initials with a status dot; remembered between visits.
+- Updates: ScanHub checks an update source you set in Settings (a URL of version.json or a folder), at start and every 6 hours, and shows a popup when a newer version exists, with the release notes, a live log, an optional access token (private sources, not saved) and restart / backup options. Nothing installs until you press "Update now"; every file's SHA-256 is checked, the new program is compile-checked, old files are backed up to `.scanhub-backup/<version>/`, and ScanHub restarts itself and reloads the page.
+- `scripts/make-release.sh` builds the update manifest and files to host.
+### Changed
+- Project list items show an initial badge with the status dot.
+- New settings keys: update_url, update_auto.
+### Deploy notes
+None
+
 ## [0.5.1] - 2026-12-04
 No more scary tracebacks in the terminal when a browser tab closes.
 ### Fixed

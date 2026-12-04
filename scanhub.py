@@ -9,7 +9,7 @@ Run:  python scanhub.py        (opens http://127.0.0.1:8765)
       python scanhub.py --version
 """
 import base64, csv, hashlib, html, json, os, platform, re, shlex, shutil, signal, subprocess, sys, threading, time, uuid
-import urllib.parse, urllib.request, webbrowser, zipfile
+import urllib.error, urllib.parse, urllib.request, webbrowser, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -54,6 +54,7 @@ DEFAULT_CFG = {
     "sonar_url": "http://localhost:9000", "sonar_token": "",
     "sonar_mode": "",  # docker | direct | external ("" = not chosen yet)
     "sonar_home": "~/sonarqube", "setup_done": "",
+    "update_url": "", "update_auto": "1",  # manifest URL / folder, and whether to look for updates by itself
 }
 LOCK = threading.RLock()
 
@@ -871,7 +872,7 @@ def pipeline(pid, sel, report_only):
 
 
 def snapshot(pid):
-    if pid == "_setup":
+    if pid in ("_setup", "_update"):
         j = get_job(pid)
         return {"id": pid, "running": j.running, "steps": j.steps, "files": [], "sonar_link": ""}
     prj, job = PROJECTS[pid], get_job(pid)
@@ -1169,6 +1170,173 @@ def run_setup(steps, mode, packs):
         job.log("")
 
 
+# ───────────────────────── self-update ─────────────────────────
+# The update source is a small manifest (version.json) that you host anywhere: a web server, a shared folder, a release page.
+# scripts/make-release.sh builds it. Nothing is ever installed without the user pressing "Update now".
+UPD = {"found": False, "latest": "", "notes": "", "checked": "", "error": "", "checking": False}
+ALLOWED_UPDATE = re.compile(r"^(scanhub\.py|VERSION|CHANGELOG\.md|README\.md|tests/[\w\-]+\.py|scripts/[\w\-]+\.sh)$")
+
+
+def vtuple(v):
+    return tuple(int(x) for x in re.findall(r"\d+", str(v))[:3]) or (0,)
+
+
+def upd_fetch(src, token=None, timeout=30):
+    """Read bytes from a local path, file:// URL or https:// URL (http:// only for localhost)."""
+    if re.match(r"^https?://", src):
+        u = urllib.parse.urlparse(src)
+        if u.scheme == "http" and u.hostname not in ("localhost", "127.0.0.1"):
+            raise Fail("Update source must use https:// (plain http is only allowed for localhost).")
+        hdr = {"User-Agent": "scanhub-updater"}
+        if token:
+            hdr["Authorization"] = "Bearer " + token
+        try:
+            with urllib.request.urlopen(urllib.request.Request(src, headers=hdr), timeout=timeout) as r:
+                return r.read()
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403, 404) and not token:
+                raise Fail(f"The update source answered {e.code}. If it is private, enter an access token in the update window.")
+            raise Fail(f"The update source answered {e.code}.")
+    path = urllib.request.url2pathname(urllib.parse.urlparse(src).path) if src.startswith("file:") else src
+    try:
+        return Path(os.path.expanduser(path)).read_bytes()
+    except OSError as e:
+        raise Fail(f"Cannot read {src}: {e}")
+
+
+def upd_manifest_src():
+    s = (CFG.get("update_url") or "").strip()
+    if not s:
+        return ""
+    if not re.match(r"^https?://|^file:", s) and Path(os.path.expanduser(s)).is_dir():
+        return str(Path(os.path.expanduser(s)) / "version.json")
+    return s
+
+
+def upd_join(base, rel):
+    if re.match(r"^https?://", rel):
+        return rel
+    if re.match(r"^https?://", base):
+        return urllib.parse.urljoin(base, rel)
+    b = urllib.request.url2pathname(urllib.parse.urlparse(base).path) if base.startswith("file:") else base
+    return str(Path(os.path.expanduser(b)).parent / rel)
+
+
+def check_update(token=None):
+    UPD["checking"] = True
+    try:
+        src = upd_manifest_src()
+        if not src:
+            UPD.update(found=False, error="No update source set. Add one in Settings.")
+            return UPD
+        m = json.loads(upd_fetch(src, token).decode("utf-8"))
+        latest = str(m["version"])
+        UPD.update(found=vtuple(latest) > vtuple(VERSION), latest=latest, notes=str(m.get("notes", ""))[:4000], error="",
+                   checked=time.strftime("%H:%M"))
+    except Fail as e:
+        UPD.update(found=False, error=str(e), checked=time.strftime("%H:%M"))
+    except Exception as e:
+        UPD.update(found=False, error=f"Could not read the update manifest: {type(e).__name__}: {e}", checked=time.strftime("%H:%M"))
+    finally:
+        UPD["checking"] = False
+    return UPD
+
+
+def update_loop():
+    time.sleep(8)
+    while True:
+        if CFG.get("update_auto", "1") != "0" and CFG.get("update_url"):
+            check_update()
+        time.sleep(6 * 3600)
+
+
+def run_update(token, restart, backup):
+    job = get_job("_update")
+    try:
+        job.cancel, job.running = False, True
+        job.steps = {"download": "pending", "verify": "pending", "install": "pending"}
+        job.log(f"===== Update {VERSION} -> ? =====")
+        busy = [k for k, j in JOBS.items() if j.running and k != "_update"]
+        if busy:
+            raise Fail("A scan or setup is running. Wait until it finishes, then update.")
+        src = upd_manifest_src()
+        job.step("download", "running")
+        job.log("Reading the update manifest ...")
+        m = json.loads(upd_fetch(src, token).decode("utf-8"))
+        new = str(m["version"])
+        job.log(f"===== Update {VERSION} -> {new} =====")
+        if vtuple(new) <= vtuple(VERSION):
+            raise Fail(f"Already up to date ({VERSION}).")
+        files, blobs = m.get("files") or [], {}
+        if not any(f.get("path") == "scanhub.py" for f in files):
+            raise Fail("The manifest does not contain scanhub.py.")
+        for f in files:
+            rel = str(f.get("path", ""))
+            if not ALLOWED_UPDATE.match(rel):
+                raise Fail(f"The manifest wants to write '{rel}', which updates are not allowed to touch.")
+            job.log(f"Downloading {rel} ...")
+            blobs[rel] = upd_fetch(upd_join(src, f.get("url") or rel), token, timeout=120)
+        job.step("download", "done")
+        job.step("verify", "running")
+        for f in files:
+            rel = f["path"]
+            got = hashlib.sha256(blobs[rel]).hexdigest()
+            want = str(f.get("sha256", "")).lower()
+            if not want:
+                raise Fail(f"The manifest has no checksum for {rel}. Refusing to install it.")
+            if got != want:
+                raise Fail(f"Checksum mismatch for {rel}. Nothing was installed.")
+            job.log(f"  {rel}: checksum OK")
+        compile(blobs["scanhub.py"].decode("utf-8"), "scanhub.py", "exec")
+        job.log("New scanhub.py compiles.")
+        job.step("verify", "done")
+        job.step("install", "running")
+        if backup:
+            bd = HERE / ".scanhub-backup" / VERSION
+            for rel in blobs:
+                if (HERE / rel).is_file():
+                    (bd / rel).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(HERE / rel, bd / rel)
+            job.log(f"Backup of the old files: {bd}")
+        for rel, data in blobs.items():
+            dst = HERE / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dst.with_name(dst.name + ".new")
+            tmp.write_bytes(data)
+            if rel.endswith(".sh"):
+                os.chmod(tmp, 0o755)
+            os.replace(tmp, dst)
+        job.log(f"Installed ScanHub {new}.")
+        job.step("install", "done")
+        UPD.update(found=False, latest=new)
+        if restart:
+            job.log("Restarting ScanHub ... this page reloads by itself.", "warn")
+            threading.Thread(target=restart_self, daemon=True).start()
+        else:
+            job.log("Restart ScanHub (Ctrl+C, then start it again) to use the new version.", "warn")
+    except Exception as e:
+        job.log(str(e) if isinstance(e, Fail) else f"{type(e).__name__}: {e}", "err")
+        for s, v in list(job.steps.items()):
+            if v == "running":
+                job.step(s, "failed")
+    finally:
+        job.running = False
+        job.log("")
+
+
+def restart_self():
+    time.sleep(1.2)  # let the last log lines reach the browser
+    env = dict(os.environ, SCANHUB_NO_BROWSER="1", SCANHUB_PORT=str(CUR_PORT[0]))
+    args = [sys.executable, str(HERE / "scanhub.py")] + [a for a in sys.argv[1:]]
+    if IS_WIN:
+        subprocess.Popen(args, env=env)
+        os._exit(0)
+    os.execve(sys.executable, args, env)
+
+
+CUR_PORT = [PORT]
+
+
 # ───────────────────────── web server ─────────────────────────
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -1227,9 +1395,12 @@ class H(BaseHTTPRequestHandler):
             d = default_cmds(prj)
             return self.send({"cmds": {k: get_tpl(prj, k) for k in d}, "defaults": d, "vars": PLACEHOLDERS,
                               "detected": detect_profile(get_sources(prj))["label"] if get_sources(prj) else ""})
+        if u.path == "/api/update":
+            return self.send({**UPD, "current": VERSION, "source_set": bool(CFG.get("update_url")), "auto": CFG.get("update_auto", "1") != "0",
+                              "log_len": len(get_job("_update").lines)})
         if u.path == "/api/setup":
             return self.send(setup_info(q.get("mode")))
-        if u.path == "/api/logs" and (q.get("id") in PROJECTS or q.get("id") == "_setup"):
+        if u.path == "/api/logs" and (q.get("id") in PROJECTS or q.get("id") in ("_setup", "_update")):
             return self.sse(q["id"], int(q.get("from", 0) or 0))
         if u.path == "/api/file" and q.get("id") in PROJECTS:
             prj = PROJECTS[q["id"]]
@@ -1294,6 +1465,17 @@ class H(BaseHTTPRequestHandler):
                 set_sources(PROJECTS[pid], split_paths(b.get("source", "")))
                 save_projects()
                 return self.send({"id": pid})
+            if u.path == "/api/update/check":
+                return self.send({**check_update(str(b.get("token") or "") or None), "current": VERSION,
+                                  "source_set": bool(CFG.get("update_url"))})
+            if u.path == "/api/update/apply":
+                uj = get_job("_update")
+                if uj.running:
+                    return self.err("An update is already running", 409)
+                uj.running = True
+                threading.Thread(target=run_update, args=(str(b.get("token") or "") or None, bool(b.get("restart")), bool(b.get("backup", True))),
+                                 daemon=True).start()
+                return self.send({"ok": True})
             if u.path == "/api/setup/run":
                 sj = get_job("_setup")
                 if sj.running:
@@ -1406,7 +1588,7 @@ class Server(ThreadingHTTPServer):
 
 INDEX = r"""<!doctype html><html><head><meta charset=utf-8><title>ScanHub</title>
 <meta name=viewport content="width=device-width,initial-scale=1">
-<script>(function(){try{var t=localStorage.getItem('sh-theme');if(!t)t=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';document.documentElement.dataset.theme=t}catch(e){document.documentElement.dataset.theme='dark'}})()</script>
+<script>(function(){try{var t=localStorage.getItem('sh-theme');if(!t)t=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';document.documentElement.dataset.theme=t}catch(e){document.documentElement.dataset.theme='dark'}try{if(localStorage.getItem('sh-nav')==='c')document.documentElement.dataset.nav='c'}catch(e){}})()</script>
 <style>
 :root{--ease:cubic-bezier(.2,.8,.2,1);--r:14px;--a1:#6d7cff;--a2:#9b5cf6}
 :root[data-theme=dark]{color-scheme:dark;--bg:#0a0d14;--bg2:#10141d;--card:#131825;--line:#212a3a;--line2:#2f3b50;--text:#e7ebf3;--muted:#8793a7;--glass:rgba(14,18,28,.72);
@@ -1435,7 +1617,7 @@ button{background:linear-gradient(135deg,var(--a1),var(--a2));color:#fff;border:
 button:hover:not(:disabled){transform:translateY(-1px);box-shadow:0 6px 18px var(--glow)}button:active:not(:disabled){transform:scale(.97)}
 button.g{background:var(--bg2);color:var(--text);border:1px solid var(--line2);box-shadow:none}button.g:hover:not(:disabled){border-color:var(--a1);box-shadow:0 4px 14px var(--glow)}
 button.r{background:var(--badbg);color:var(--bad);box-shadow:none;border:1px solid transparent}button.r:hover:not(:disabled){border-color:var(--bad);box-shadow:none}
-button:disabled{opacity:.45;cursor:default}button:focus-visible,input:focus-visible,textarea:focus-visible,summary:focus-visible{outline:2px solid var(--a1);outline-offset:2px}
+button{white-space:nowrap}button:disabled{opacity:.45;cursor:default}button:focus-visible,input:focus-visible,textarea:focus-visible,summary:focus-visible{outline:2px solid var(--a1);outline-offset:2px}
 #themeBtn{padding:7px 9px;line-height:0}#themeBtn svg{width:17px;height:17px;transition:transform .5s var(--ease)}#themeBtn:hover svg{transform:rotate(25deg)}
 :root[data-theme=dark] .moon,:root[data-theme=light] .sun{display:none}
 input[type=text],input[type=password],textarea{width:100%;padding:9px 11px;background:var(--in);border:1px solid var(--line);color:var(--text);border-radius:10px;font:inherit}
@@ -1445,8 +1627,19 @@ input[type=checkbox],input[type=radio]{accent-color:var(--a1);width:15px;height:
 .proj:hover{transform:translateX(3px);border-color:var(--line2);box-shadow:var(--shadow)}
 .proj::before{content:"";position:absolute;left:0;top:10px;bottom:10px;width:3px;border-radius:3px;background:transparent;transition:background .25s}
 .proj.on{border-color:var(--a1);box-shadow:0 0 0 3px var(--glow)}.proj.on::before{background:linear-gradient(var(--a1),var(--a2))}
-.proj small{display:block;color:var(--muted);font-size:12px;margin-top:2px}.proj .dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--line2);margin-right:7px;vertical-align:1px}
-.proj .dot.run{background:var(--warn);animation:pulse 1.1s ease-in-out infinite}
+.proj small{display:block;color:var(--muted);font-size:12px;margin-top:1px}
+.proj{display:flex;align-items:center;gap:11px}.proj .meta{min-width:0;overflow:hidden;white-space:nowrap}.proj .nm{font-weight:560;overflow:hidden;text-overflow:ellipsis}
+.av{position:relative;flex:none;width:34px;height:34px;border-radius:11px;display:grid;place-items:center;font-weight:700;color:var(--a1);background:var(--in);border:1px solid var(--line2)}
+.av .dot{position:absolute;right:-4px;bottom:-4px;width:11px;height:11px;border-radius:50%;background:var(--line2);border:2px solid var(--card)}
+.av .dot.run{background:var(--warn);animation:pulse 1.1s ease-in-out infinite}.proj.on .av{background:linear-gradient(135deg,var(--a1),var(--a2));color:#fff;border-color:transparent}
+#newBtn{width:100%;display:flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap}
+aside{overflow-x:hidden;transition:width .32s var(--ease),padding .32s var(--ease)}
+:root[data-nav=c] aside{width:74px;padding:14px 12px}:root[data-nav=c] .proj .meta,:root[data-nav=c] #newBtn .lbl{display:none}
+:root[data-nav=c] .proj{justify-content:center;padding:9px 6px}:root[data-nav=c] .proj::before{display:none}
+#navBtn{padding:7px 9px;line-height:0}#navBtn svg{width:18px;height:18px}
+#updBtn{animation:ping 2.4s ease-out infinite;box-shadow:none}
+.upd-notes{max-height:170px;overflow:auto;white-space:pre-wrap;background:var(--in);border:1px solid var(--line);border-radius:10px;padding:10px 12px;font:12px/1.5 ui-monospace,Menlo,Consolas,monospace;color:var(--text);margin-top:8px}
+.need{border-color:var(--warn)!important;box-shadow:0 0 0 3px var(--warnbg)!important}
 .card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:16px 18px;box-shadow:var(--shadow);display:flex;flex-direction:column;gap:12px;animation:rise .5s var(--ease) both}
 main>.card:nth-child(2){animation-delay:.06s}main>.card:nth-child(3){animation-delay:.12s}main>.card:nth-child(4){animation-delay:.18s}
 main>.card:last-child{flex:1;min-height:340px}
@@ -1463,8 +1656,8 @@ main>.card:last-child{flex:1;min-height:340px}
 .pill.done{background:var(--okbg);color:var(--ok);border-color:transparent}.pill.done::before{content:"✓"}
 .pill.failed{background:var(--badbg);color:var(--bad);border-color:transparent}.pill.failed::before{content:"✕"}.pill.skipped::before{content:"–"}
 @keyframes spin{to{transform:rotate(360deg)}}@keyframes pulse{50%{opacity:.35}}@keyframes pop{from{opacity:0;transform:scale(.85)}to{opacity:1;transform:none}}
-#log,#slog{flex:1;min-height:260px;max-height:62vh;background:var(--log);color:var(--logt);border:1px solid var(--line);border-radius:12px;padding:12px 14px;overflow:auto;font:12px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-all}
-#log>div,#slog>div{animation:fadein .25s ease both}@keyframes fadein{from{opacity:0;transform:translateX(-4px)}to{opacity:1;transform:none}}
+#log,#slog,#ulog{flex:1;min-height:260px;max-height:62vh;background:var(--log);color:var(--logt);border:1px solid var(--line);border-radius:12px;padding:12px 14px;overflow:auto;font:12px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-all}
+#log>div,#slog>div,#ulog>div{animation:fadein .25s ease both}@keyframes fadein{from{opacity:0;transform:translateX(-4px)}to{opacity:1;transform:none}}
 .l-err{color:var(--bad)}.l-warn{color:var(--warn)}.l-step{color:var(--info);font-weight:700;margin-top:6px}.l-cmd{color:var(--code)}
 ::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-thumb{background:var(--line2);border-radius:10px;border:2px solid transparent;background-clip:content-box}::-webkit-scrollbar-thumb:hover{background:var(--muted);background-clip:content-box;border:2px solid transparent}
 .srow{display:flex;gap:10px;align-items:flex-start;margin:8px 0;color:var(--text);padding:8px 10px;border-radius:10px;transition:background .2s}.srow:hover{background:var(--in)}
@@ -1482,11 +1675,11 @@ label{display:block;margin:12px 0 5px;color:var(--muted);font-size:12px;font-wei
 .empty{margin:auto;text-align:center;padding:60px 20px;animation:rise .6s var(--ease) both;max-width:420px}
 .empty .big{font-size:46px;display:inline-grid;place-items:center;width:84px;height:84px;border-radius:26px;margin-bottom:14px;color:#fff;background:linear-gradient(135deg,var(--a1),var(--a2));box-shadow:0 14px 40px var(--glow);animation:float 3.2s ease-in-out infinite}
 .empty h2{margin:0 0 6px;font-size:20px}.empty p{margin:0 0 18px;color:var(--muted)}
-@media (max-width:820px){.wrap{flex-direction:column}aside{width:auto;position:static;height:auto;border-right:0;border-bottom:1px solid var(--line)}main{padding:14px}}
+@media (max-width:820px){:root[data-nav=c] aside{display:none}.wrap{flex-direction:column}aside{width:auto;position:static;height:auto;border-right:0;border-bottom:1px solid var(--line)}main{padding:14px}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
 </style></head><body>
-<header><div class=brand><div class=logo>S</div><h1>ScanHub</h1></div><span id=chips class=row></span><span class=sp></span><span class=muted id=ver title="About this build">v__VERSION__</span><button class=g id=themeBtn onclick="toggleTheme()" title="Switch light / dark"><svg class=sun viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx=12 cy=12 r=4.2 /><path d="M12 2v2.5M12 19.5V22M4.2 4.2l1.8 1.8M18 18l1.8 1.8M2 12h2.5M19.5 12H22M4.2 19.8L6 18M18 6l1.8-1.8"/></svg><svg class=moon viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a6.7 6.7 0 0 0 9.8 9.8z"/></svg></button><button class=g onclick="openSetup()">Setup</button><button class=g onclick="openSettings()">Settings</button></header>
-<div class=wrap><aside><button style="width:100%" onclick="openNew()">+ New project</button><div id=list></div></aside>
+<header><button class=g id=navBtn onclick="toggleNav()" title="Collapse / expand the sidebar ( [ )"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg></button><div class=brand><div class=logo>S</div><h1>ScanHub</h1></div><span id=chips class=row></span><span class=sp></span><button class=g id=updBtn style="display:none" onclick="showUpd()">⬆ Update</button><span class=muted id=ver title="About this build">v__VERSION__</span><button class=g id=themeBtn onclick="toggleTheme()" title="Switch light / dark"><svg class=sun viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx=12 cy=12 r=4.2 /><path d="M12 2v2.5M12 19.5V22M4.2 4.2l1.8 1.8M18 18l1.8 1.8M2 12h2.5M19.5 12H22M4.2 19.8L6 18M18 6l1.8-1.8"/></svg><svg class=moon viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a6.7 6.7 0 0 0 9.8 9.8z"/></svg></button><button class=g onclick="openSetup()">Setup</button><button class=g onclick="openSettings()">Settings</button></header>
+<div class=wrap><aside><button id=newBtn onclick="openNew()" title="New project"><span>+</span><span class=lbl> New project</span></button><div id=list></div></aside>
 <main id=main><div class=empty><div class=big>⌁</div><h2>No project yet</h2><p>Create a project, drop your WAR / JAR / APK and let Semgrep, CodeQL and SonarQube do the rest.</p><button onclick="openNew()">+ New project</button></div></main></div>
 
 <dialog id=dNew><form method=dialog onsubmit="return false"><b>New project</b>
@@ -1502,11 +1695,24 @@ label{display:block;margin:12px 0 5px;color:var(--muted);font-size:12px;font-wei
 <div class=row style="margin-top:12px"><button id=sRun onclick="runSetup()">Run selected</button><button id=sStart class=g onclick="startSonar()">Start SonarQube now</button><button id=sStop class=r onclick="api('/api/setup/cancel',{})">Stop</button><span class=sp style="flex:1"></span><button class=g onclick="closeSetup()">Close</button></div>
 <div id=slog style="margin-top:12px;height:210px;flex:none;min-height:0"></div></form></dialog>
 
+<dialog id=dUpd style="width:min(660px,95vw)"><form method=dialog onsubmit="return false"><b id=uTitle>Update available</b>
+<div id=uBody class=muted style="margin-top:8px"></div>
+<div id=uInputs>
+<label>Access token - only if your update source is private (used for this update only, never saved)</label><input type=password id=uTok placeholder="optional" autocomplete=off>
+<label style="display:flex;gap:8px;align-items:center;color:var(--text)"><input type=checkbox id=uRestart checked> Restart ScanHub when done (this page reloads by itself)</label>
+<label style="display:flex;gap:8px;align-items:center;color:var(--text);margin-top:4px"><input type=checkbox id=uBackup checked> Keep a backup of the old files</label></div>
+<div id=uSteps class=row style="margin-top:10px"></div>
+<div class=row style="margin-top:12px"><button id=uGo onclick="applyUpdate()">Update now</button><button id=uAgain class=g onclick="checkUpdNow()">Check again</button><span class=sp style="flex:1"></span><button class=g onclick="closeUpd()">Later</button></div>
+<div id=ulog style="margin-top:12px;height:190px;flex:none;min-height:0"></div></form></dialog>
+
 <dialog id=dSet><form method=dialog onsubmit="return false"><b>Settings</b>
 <label>Semgrep path (blank = auto)</label><input type=text id=sSem><label>CodeQL path</label><input type=text id=sCq>
 <label>sonar-scanner path</label><input type=text id=sSc><label>jadx path (APK/JAR/WAR decompile)</label><input type=text id=sJx>
 <label>Semgrep rule packs (comma separated)</label><input type=text id=sCfg>
 <label>SonarQube URL</label><input type=text id=sUrl><label>SonarQube token <span id=tokSet class=muted></span></label><input type=password id=sTok placeholder="paste to change">
+<label>Update source - URL of version.json, or a folder that contains it (see scripts/make-release.sh)</label><input type=text id=sUpd placeholder="https://example.com/scanhub/version.json">
+<label style="display:flex;gap:8px;align-items:center;color:var(--text)"><input type=checkbox id=sUpdAuto> Check for updates automatically</label>
+<div class=row style="margin-top:6px"><button type=button class=g onclick="checkUpdNow(true)">Check now</button><span id=sUpdMsg class=muted></span></div>
 <label>About this build</label><div class=muted id=sBuild></div>
 <div class=row style="margin-top:14px;justify-content:flex-end"><button class=g onclick="dSet.close()">Close</button><button onclick="saveSettings()">Save</button></div></form></dialog>
 
@@ -1518,7 +1724,7 @@ let P=[],cur=null,es=null,n=0,follow=true,pending=null;
 const STEPS=['prepare','semgrep','codeql','sonarqube','snyk','report'];
 
 async function load(keep){P=await api('/api/projects');renderList();if(cur&&!P.find(p=>p.snap.id==cur))cur=null;if(!keep)show(cur||(P[0]&&P[0].snap.id))}
-function renderList(){const l=$('#list');l.replaceChildren(...P.map(p=>h('div',{class:'proj'+(p.snap.id==cur?' on':''),style:'animation-delay:'+(P.indexOf(p)*.05)+'s',onclick:()=>show(p.snap.id)},h('span',{class:'dot'+(p.snap.running?' run':'')}),p.name,h('small',{},p.snap.running?'running...':(p.last?'last: '+p.last.time:'not run yet')))))}
+function renderList(){const l=$('#list');l.replaceChildren(...P.map(p=>h('div',{class:'proj'+(p.snap.id==cur?' on':''),style:'animation-delay:'+(P.indexOf(p)*.05)+'s',onclick:()=>show(p.snap.id),title:p.name},h('span',{class:'av'},(p.name.trim()[0]||'?').toUpperCase(),h('i',{class:'dot'+(p.snap.running?' run':'')})),h('div',{class:'meta'},h('div',{class:'nm'},p.name),h('small',{},p.snap.running?'running...':(p.last?'last: '+p.last.time:'not run yet'))))))}
 async function chips(){const c=await api('/api/config');const up=c.sonar_status==='UP';
   $('#chips').replaceChildren(...Object.entries(c.found).map(([k,v])=>h('span',{class:'chip'+(v?'':' no'),title:v||'not found'},k+(v?' ✓':' ✗'))),
     h('span',{class:'chip'+(up?'':' no'),style:'cursor:pointer',title:up?'SonarQube server is running':'SonarQube is not running - click to start it or open Setup',onclick:()=>sqClick(c)},'sonarqube server '+(up?'✓':'✗')));
@@ -1595,6 +1801,32 @@ function setStatus(s){
   const f=$('#files');f.replaceChildren(...(s.files.length?[h('span',{class:'muted'},'Files:')]:[]),...s.files.map(x=>h('a',{href:'/api/file?id='+s.id+'&name='+encodeURIComponent(x)+(x.endsWith('.html')?'&view=1':''),target:'_blank'},x)),...(s.sonar_link?[h('a',{href:s.sonar_link,target:'_blank'},'SonarQube dashboard ↗')]:[]));
   ['run','rep'].forEach(i=>$('#'+i)&&($('#'+i).disabled=s.running));$('#stop')&&($('#stop').disabled=!s.running)}
 
+function toggleNav(){const r=document.documentElement;if(r.dataset.nav==='c')delete r.dataset.nav;else r.dataset.nav='c';try{localStorage.setItem('sh-nav',r.dataset.nav||'')}catch(e){}}
+document.addEventListener('keydown',e=>{if(e.key==='['&&!/INPUT|TEXTAREA|SELECT/.test((document.activeElement||{}).tagName||''))toggleNav()});
+let uES=null,uCur=null;
+function laterKey(){try{return sessionStorage.getItem('sh-later')}catch(e){return null}}
+async function updPoll(){let s;try{s=await fetch('/api/update').then(r=>r.json())}catch(e){return}
+  uCur=s;const b=$('#updBtn');b.style.display=s.found?'':'none';if(s.found)b.textContent='⬆ Update to v'+s.latest;
+  if(s.found&&laterKey()!==s.latest&&!document.querySelector('dialog[open]'))showUpd(s)}
+async function showUpd(s){s=s||await fetch('/api/update').then(r=>r.json());uCur=s;
+  $('#uTitle').textContent=s.found?'Update available':'Updates';
+  $('#uBody').replaceChildren(h('div',{style:'color:var(--text)'},s.found?'ScanHub v'+s.current+'  →  v'+s.latest:'You are on v'+s.current+(s.error?'':' - up to date.')),
+    ...(s.error?[h('div',{class:'bad',style:'margin-top:6px'},s.error)]:[]),...(s.found&&s.notes?[h('div',{class:'upd-notes'},s.notes)]:[]),
+    h('div',{style:'margin-top:8px;font-size:12px'},'Only update from a source you trust: the update replaces ScanHub\'s own program file. Checksums are verified before anything is installed.'));
+  $('#uGo').disabled=!s.found;$('#uTok').classList.remove('need');$('#ulog').replaceChildren();$('#uSteps').replaceChildren();
+  if(!$('#dUpd').open)$('#dUpd').showModal();connectUpd(s.log_len||0)}
+function connectUpd(from){if(uES)uES.close();uES=new EventSource('/api/logs?id=_update&from='+from);
+  uES.addEventListener('log',e=>{const L=$('#ulog');JSON.parse(e.data).forEach(([lv,t])=>{if(t==='')return;const d=h('div',{class:'l-'+lv});d.textContent=t;L.append(d);
+    if(/access token/i.test(t)){$('#uTok').classList.add('need');$('#uTok').focus()}if(/Restarting ScanHub/.test(t))waitRestart()});L.scrollTop=L.scrollHeight});
+  uES.addEventListener('status',e=>{const s=JSON.parse(e.data);$('#uSteps').replaceChildren(...['download','verify','install'].filter(k=>s.steps[k]).map(k=>h('span',{class:'pill '+s.steps[k]},k)));$('#uGo').disabled=s.running||!(uCur&&uCur.found);$('#uAgain').disabled=s.running});
+  uES.onerror=()=>{if(uES)uES.close()}}
+async function applyUpdate(){$('#uTok').classList.remove('need');await api('/api/update/apply',{token:$('#uTok').value,restart:$('#uRestart').checked,backup:$('#uBackup').checked});connectUpd(uCur.log_len||0)}
+function waitRestart(){let n=0;const t=setInterval(async()=>{n++;try{const v=await fetch('/version',{cache:'no-store'}).then(r=>r.json());if(n>2&&v.version&&uCur&&v.version===uCur.latest){clearInterval(t);location.reload()}}catch(e){}if(n>90)clearInterval(t)},1000)}
+async function checkUpdNow(fromSettings){const m=$('#sUpdMsg');if(fromSettings&&m)m.textContent='checking ...';
+  const s=await api('/api/update/check',{token:$('#uTok').value});uCur=s;await updPoll();
+  if(fromSettings&&m)m.textContent=!s.source_set?'Set the update source first and press Save.':s.error?s.error:(s.found?'v'+s.latest+' is available':'Up to date (v'+s.current+', checked '+s.checked+')');
+  if(!fromSettings)await showUpd(s)}
+function closeUpd(){try{if(uCur&&uCur.found)sessionStorage.setItem('sh-later',uCur.latest)}catch(e){}if(uES){uES.close();uES=null}$('#dUpd').close()}
 function toggleTheme(){const r=document.documentElement;const n=r.dataset.theme==='dark'?'light':'dark';r.dataset.theme=n;try{localStorage.setItem('sh-theme',n)}catch(e){}}
 let lastTa=null;
 function ins(t){const ta=lastTa||$('#t_semgrep');if(!ta)return;const a=ta.selectionStart,b=ta.selectionEnd;ta.value=ta.value.slice(0,a)+t+ta.value.slice(b);ta.focus();ta.selectionStart=ta.selectionEnd=a+t.length}
@@ -1623,9 +1855,9 @@ function setPending(fs){pending=fs.length?fs:null;nd.textContent=pending?'Select
 async function createProject(){const d=await api('/api/project',{name:$('#nName').value,dest:$('#nDest').value,source:$('#nPath').value});dNew.close();
   await load(1);cur=d.id;if(pending)await upAll(d.id,pending,null);await load(1);show(d.id)}
 
-async function openSettings(){const c=await chips();sSem.value=c.semgrep;sCq.value=c.codeql;sSc.value=c.sonar_scanner;sJx.value=c.jadx;sCfg.value=c.semgrep_configs;sUrl.value=c.sonar_url;sTok.value='';tokSet.textContent=c.sonar_token_set?'(saved)':'(not set)';sBuild.textContent=c.build;dSet.showModal()}
-async function saveSettings(){await api('/api/config',{semgrep:sSem.value,codeql:sCq.value,sonar_scanner:sSc.value,jadx:sJx.value,semgrep_configs:sCfg.value,sonar_url:sUrl.value,sonar_token:sTok.value});dSet.close();chips()}
-chips().then(c=>{if(!c.setup_done)openSetup()});load();setInterval(()=>load(1),5000);setInterval(chips,15000);
+async function openSettings(){const c=await chips();sSem.value=c.semgrep;sCq.value=c.codeql;sSc.value=c.sonar_scanner;sJx.value=c.jadx;sCfg.value=c.semgrep_configs;sUrl.value=c.sonar_url;sTok.value='';tokSet.textContent=c.sonar_token_set?'(saved)':'(not set)';sBuild.textContent=c.build;sUpd.value=c.update_url||'';sUpdAuto.checked=c.update_auto!=='0';$('#sUpdMsg').textContent='';dSet.showModal()}
+async function saveSettings(){await api('/api/config',{semgrep:sSem.value,codeql:sCq.value,sonar_scanner:sSc.value,jadx:sJx.value,semgrep_configs:sCfg.value,sonar_url:sUrl.value,sonar_token:sTok.value,update_url:sUpd.value,update_auto:sUpdAuto.checked?'1':'0'});updPoll();dSet.close();chips()}
+chips().then(c=>{if(!c.setup_done)openSetup()});load();setInterval(()=>load(1),5000);setInterval(chips,15000);setTimeout(updPoll,12000);setInterval(updPoll,60000);
 </script></body></html>"""
 
 
@@ -1643,6 +1875,8 @@ def main():
             print(f"Port {port} is in use, trying {port + 1} ...")
     if not srv:
         sys.exit(f"No free port in {PORT}-{PORT + 19}. Set SCANHUB_PORT to another number.")
+    CUR_PORT[0] = port
+    threading.Thread(target=update_loop, daemon=True).start()
     url = f"http://127.0.0.1:{port}"
     print(f"{version_line()} running at {url}  (Ctrl+C to stop)")
     if not os.environ.get("SCANHUB_NO_BROWSER"):
