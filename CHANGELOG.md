@@ -14,6 +14,13 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.1.2] - 2026-12-04
+CodeQL now explains a missing query pack instead of failing.
+### Changed
+- Before running CodeQL, ScanHub checks the language's query pack; if it is missing the step is skipped with the exact `codeql pack download` command to run.
+### Deploy notes
+None
+
 ## [0.1.1] - 2026-12-04
 Start-up no longer crashes when the port is busy.
 ### Fixed

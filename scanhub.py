@@ -353,6 +353,14 @@ def do_codeql(job, prj, ctx, out, work):
             raise Skip("CodeQL: no supported source language found. Type the language in the command to force it.")
         job.log(f"CodeQL language: {lang}")
     pack = PACKS.get(lang, "java")
+    if "{suite}" in tpl and exe:
+        try:
+            have = subprocess.run([exe, "resolve", "qlpacks"], capture_output=True, text=True, timeout=120).stdout
+        except Exception:
+            have = None  # cannot check; let CodeQL itself report any problem
+        if have is not None and f"codeql/{pack}-queries" not in have:
+            raise Skip(f"CodeQL query pack codeql/{pack}-queries is not installed. Run once in a terminal:\n"
+                       f"    codeql pack download codeql/{pack}-queries\nthen run the scan again.")
     v = {"codeql": exe, "scan": ctx["scan"], "out": out, "work": work, "db": work / "codeql-db", "lang": lang or "",
          "suite": f"codeql/{pack}-queries:codeql-suites/{pack}-security-extended.qls",
          "buildmode": "--build-mode=none" if lang in ("java-kotlin", "csharp") else "", "name": prj["name"]}
