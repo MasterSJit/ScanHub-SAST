@@ -14,6 +14,18 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.3.0] - 2026-12-04
+First-run Setup wizard and a SonarQube start command, for Mac, Windows and Linux.
+### Added
+- Setup dialog (opens on first run, and from the Setup button): detects the OS, Java, Docker, free disk; asks how SonarQube should run (Docker / direct install / I run it myself); installs the scanners (Homebrew on Mac, pip for Semgrep elsewhere, links for the rest), downloads CodeQL query packs, installs SonarQube Community Build directly (checksum verified) and starts it. Live log inside the dialog.
+- Start SonarQube: "Start SonarQube now" button, a clickable "sonarqube server" status chip in the header, and automatic start before the SonarQube step of a scan when the server is down (Docker or direct mode).
+- Direct start survives closing ScanHub; if SonarQube's search index was left damaged by an earlier failed start it is moved aside and rebuilt once; on a disk more than 85% full the search engine's disk check is switched off (it would otherwise refuse to start).
+### Changed
+- Tool lookup also checks Homebrew, ~/.local/bin and the Python Scripts folder, so fresh installs are found without a restart.
+- New settings keys: sonar_mode, sonar_home, setup_done.
+### Deploy notes
+None
+
 ## [0.2.0] - 2026-12-04
 Scan several inputs together, and commands adapt to what is detected.
 ### Added

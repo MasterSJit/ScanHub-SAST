@@ -13,6 +13,8 @@ Opens http://127.0.0.1:8765 (local only).
 
 ## First time
 
+0. A Setup dialog opens on first run (also the Setup button): it detects Mac / Windows / Linux, asks whether SonarQube should run in Docker or be installed directly, installs what is missing and starts SonarQube. Commands that need admin rights, and tools without a package-manager install on Windows/Linux, are shown as links for you to do yourself. Still needed by hand: a SonarQube token (SonarQube: avatar > My Account > Security > Generate token, then Settings in ScanHub).
+
 1. Settings: set the SonarQube URL and token. Tool paths are found automatically; set them only if a chip at the top shows red.
 2. New project: name, reports folder, then drop a WAR / JAR / EAR / APK / ZIP (or type a file/folder path).
 3. Tick Semgrep / CodeQL / SonarQube, edit the commands if you want, press Run scan.

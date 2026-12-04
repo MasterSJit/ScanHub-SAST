@@ -61,3 +61,24 @@ class DetectTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SetupTests(unittest.TestCase):
+    def test_setup_plan(self):
+        s = sh.setup_info("direct")
+        ids = [x["id"] for x in s["steps"]]
+        for need in ("semgrep", "codeql", "codeql-packs", "sonar-scanner", "jadx", "sonar-install", "sonar-start"):
+            self.assertIn(need, ids)
+        self.assertNotIn("docker", ids)
+        self.assertIn("docker", [x["id"] for x in sh.setup_info("docker")["steps"]])
+        self.assertNotIn("sonar-start", [x["id"] for x in sh.setup_info("external")["steps"]])
+        self.assertIn(s["os"], ("mac", "windows", "linux"))
+
+    def test_sonar_script_path(self):
+        self.assertTrue(str(sh.sonar_script(Path("/x"))).endswith(("sonar.sh", "StartSonar.bat")))
+
+    def test_start_needs_mode(self):
+        sh.CFG["sonar_mode"] = ""
+        sh.CFG["sonar_url"] = "http://127.0.0.1:1"
+        with self.assertRaises(sh.Fail):
+            sh.sonar_start(sh.Job())
