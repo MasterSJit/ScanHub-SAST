@@ -983,8 +983,16 @@ def main():
         print(version_line())
         return
     HOME.mkdir(parents=True, exist_ok=True)
-    srv = Server(("127.0.0.1", PORT), H)
-    url = f"http://127.0.0.1:{PORT}"
+    srv, port = None, PORT
+    for port in range(PORT, PORT + 20):  # first free port from PORT upward
+        try:
+            srv = Server(("127.0.0.1", port), H)
+            break
+        except OSError:
+            print(f"Port {port} is in use, trying {port + 1} ...")
+    if not srv:
+        sys.exit(f"No free port in {PORT}-{PORT + 19}. Set SCANHUB_PORT to another number.")
+    url = f"http://127.0.0.1:{port}"
     print(f"{version_line()} running at {url}  (Ctrl+C to stop)")
     if not os.environ.get("SCANHUB_NO_BROWSER"):
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()

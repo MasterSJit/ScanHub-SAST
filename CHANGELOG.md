@@ -14,6 +14,13 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.1.1] - 2026-12-04
+Start-up no longer crashes when the port is busy.
+### Fixed
+- ScanHub tries the next free port (up to 20) and prints the URL it picked.
+### Deploy notes
+None
+
 ## [0.1.0] - 2026-12-04
 First version: local web app that runs Semgrep, CodeQL and SonarQube on a WAR/JAR/EAR/APK/ZIP or folder and compares the results.
 ### Added
