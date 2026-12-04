@@ -14,6 +14,20 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.7.0] - 2026-12-04
+Interactive report with code snippets and fixes, an Export dialog, and Bearer / Aikido support.
+### Added
+- New HTML report: each finding is an expandable row with the code around the flagged line (default 5 lines above and below, 0-30 in the Export dialog, the flagged line highlighted), every tool's rule (linked to its rule page) and message, and a "How to fix" popup (what is wrong, steps, avoid / prefer code, CWE and OWASP links, plus any fix the tool suggested). Built-in advice covers about 30 weakness types; SonarQube findings are matched by keyword.
+- In the report: tick or untick tools and change the line tolerance and the results re-compare live; severity / common / unique / status filters, search ( / ), sort, group by file, expand all, charts (severity, per tool, most affected files, tool overlap), triage status per finding (saved in the browser, downloadable), CSV of the current view, dark / light, print.
+- Export report dialog (replaces "Report only"): lists the tool result files with finding counts and dates, a checkbox for each one that exists, context lines and tolerance, Open folder, and a link to the finished report.
+- Bearer CLI (local, nothing uploaded) as another scanner: runs `bearer scan` to `<name>_bearer.sarif`; Setup can install it.
+- Aikido Security results: save an Aikido SARIF export as `<name>_aikido.sarif` in the reports folder and it joins the comparison (Aikido is a cloud service with no local scanner to run).
+### Changed
+- `build_report` takes options (tools, context, tolerance); new local endpoints /api/toolfiles and /api/reveal; new setting key: bearer (CLI path).
+- The comparison CSV follows the tools ticked in the Export dialog.
+### Deploy notes
+Optional: `brew install bearer/tap/bearer`. Reports are now a single larger HTML file (findings and snippets are embedded).
+
 ## [0.6.0] - 2026-12-04
 Collapsible sidebar and in-app updates.
 ### Added

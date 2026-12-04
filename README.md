@@ -23,6 +23,14 @@ Opens http://127.0.0.1:8765 (local only).
 
 Tick "snyk (cloud)" next to the other scanners. It needs the Snyk CLI (`brew install snyk-cli` or `npm install -g snyk`) and a free Snyk account (`snyk auth` once). **Snyk Code uploads the source code to Snyk's cloud**, so ScanHub asks you to confirm every time. Do not use it on client code you are not allowed to upload.
 
+## Optional: Bearer and Aikido
+
+Bearer runs locally (`brew install bearer/tap/bearer`); tick "bearer" next to the other scanners. Aikido Security is a cloud service: export its findings as SARIF, save them as `<name>_aikido.sarif` in the reports folder, then use Export report.
+
+## Export report
+
+Press Export report: pick which tool result files to compare, how many code lines to show around each finding, then open the HTML. Inside the report you can still change the tools, expand rows, press How to fix, and mark findings (Open / False positive / Fixed ...).
+
 ## Updates
 
 Settings > Update source: put the URL of a `version.json` (or a folder that holds it). ScanHub checks at start and every 6 hours and shows a popup when a newer version exists, with the release notes and a live log. Nothing installs until you press "Update now"; checksums are verified, the old files are backed up to `.scanhub-backup/`, and ScanHub restarts itself. To publish a release: bump the version, then `scripts/make-release.sh` and host the `dist/` folder anywhere.
@@ -31,7 +39,8 @@ Settings > Update source: put the URL of a `version.json` (or a folder that hold
 
 ```
 <name>_semgrep.json   <name>_codeql.sarif   <name>_sonarqube.json
-<name>_combined_report.html  (common table + unique table)
+<name>_combined_report.html  (interactive: code snippets, how-to-fix popups, live tool compare)
+<name>_bearer.sarif   <name>_aikido.sarif (Aikido: save its SARIF export here)
 <name>_comparison.csv        <name>_scan.log
 <name>_work\  (extracted files, decompiled code, CodeQL database)
 ```

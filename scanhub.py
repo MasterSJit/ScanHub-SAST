@@ -49,7 +49,7 @@ IS_WIN = os.name == "nt"
 LINE_TOL = 3  # findings in the same file within this many lines count as the same issue
 STEPS = ["prepare", "semgrep", "codeql", "sonarqube", "report"]
 DEFAULT_CFG = {
-    "semgrep": "", "codeql": "", "sonar_scanner": "", "jadx": "", "snyk": "",
+    "semgrep": "", "codeql": "", "sonar_scanner": "", "jadx": "", "snyk": "", "bearer": "",
     "semgrep_configs": "p/security-audit,p/owasp-top-ten",
     "sonar_url": "http://localhost:9000", "sonar_token": "",
     "sonar_mode": "",  # docker | direct | external ("" = not chosen yet)
@@ -102,12 +102,12 @@ def EXTRA_BIN_DIRS():
 
 
 def find_tool(kind):
-    key = {"semgrep": "semgrep", "codeql": "codeql", "sonar": "sonar_scanner", "jadx": "jadx", "snyk": "snyk"}[kind]
+    key = {"semgrep": "semgrep", "codeql": "codeql", "sonar": "sonar_scanner", "jadx": "jadx", "snyk": "snyk", "bearer": "bearer"}[kind]
     p = (CFG.get(key) or "").strip()
     if p and Path(p).is_file():
         return p
     names = {"semgrep": ["semgrep"], "codeql": ["codeql"],
-             "sonar": ["sonar-scanner", "sonar-scanner.bat"], "jadx": ["jadx", "jadx.bat"], "snyk": ["snyk", "snyk.cmd"]}[kind]
+             "sonar": ["sonar-scanner", "sonar-scanner.bat"], "jadx": ["jadx", "jadx.bat"], "snyk": ["snyk", "snyk.cmd"], "bearer": ["bearer", "bearer.exe"]}[kind]
     for n in names:
         w = shutil.which(n)
         if w:
@@ -409,7 +409,7 @@ def prepare_one(job, src, ext, scan, work, stem, ctx, bins):
 
 
 # ───────────────────────── editable command templates ─────────────────────────
-PLACEHOLDERS = ["semgrep", "codeql", "sonar", "scan", "out", "work", "db", "lang", "suite", "buildmode",
+PLACEHOLDERS = ["semgrep", "codeql", "sonar", "snyk", "bearer", "scan", "out", "work", "db", "lang", "suite", "buildmode",
                 "key", "name", "url", "token", "wd", "bin", "libs"]
 
 
@@ -439,6 +439,7 @@ def default_cmds(prj=None):
         "codeql": (f"{{codeql}} database create {{db}} --language={cq_lang} --source-root {{scan}} --overwrite{cq_mode}\n"
                    f"{{codeql}} database analyze {{db}} {cq_suite} --format=sarif-latest --output {{out}} --threads=0"),
         "sonarqube": sonar,
+        "bearer": "{bearer} scan {scan} --format sarif --output {out} --quiet --disable-version-check --exit-code 0",  # local, nothing uploaded
         "snyk": "{snyk} code test {scan} --sarif-file-output={out}",  # optional: uploads the code to Snyk's cloud
     }
 
@@ -477,6 +478,17 @@ def do_semgrep(job, prj, ctx, out, work):
     run_lines(job, tpl, v, str(ctx["scan"]), ok=(0, 1))
     if not out.exists():
         raise Fail("Semgrep produced no report file")
+
+
+def do_bearer(job, prj, ctx, out, work):
+    tpl, exe = get_tpl(prj, "bearer"), find_tool("bearer")
+    if "{bearer}" in tpl and not exe:
+        raise Skip("Bearer CLI not found. Install it (brew install bearer/tap/bearer, or see https://docs.bearer.com/guides/installation/), "
+                   "or set its path in Settings.")
+    v = {"bearer": exe, "scan": ctx["scan"], "out": out, "work": work, "name": prj["name"]}
+    run_lines(job, tpl, v, str(ctx["scan"]), ok=(0, 1))
+    if not out.exists():
+        raise Fail("Bearer produced no report file.")
 
 
 def do_snyk(job, prj, ctx, out, work):
@@ -645,10 +657,11 @@ def rel_file(p, base):
     return p.lstrip("/")
 
 
-def mk(tool, rule, file, line, sev, msg, cw, base):
+def mk(tool, rule, file, line, sev, msg, cw, base, link="", fix=""):
     f = rel_file(file, base)
     return {"tool": tool, "rule": rule or "", "file": f, "fkey": f.lower(), "line": int(line or 0),
-            "sev": sev, "msg": (msg or "").strip().replace("\n", " ")[:400], "cwe": cw}
+            "sev": sev, "msg": (msg or "").strip().replace("\n", " ")[:600], "cwe": cw,
+            "link": link or "", "fix": (fix or "")[:1500]}
 
 
 def parse_semgrep(path, base):
@@ -659,7 +672,9 @@ def parse_semgrep(path, base):
         x = r.get("extra", {})
         out.append(mk("Semgrep", r.get("check_id", "").split(".")[-1], r.get("path"), r.get("start", {}).get("line"),
                       sev.get(x.get("severity"), "Info"), x.get("message"),
-                      cwes(x.get("metadata", {}).get("cwe")), base))
+                      cwes(x.get("metadata", {}).get("cwe")), base,
+                      link=x.get("metadata", {}).get("shortlink") or x.get("metadata", {}).get("source") or "",
+                      fix=x.get("fix") or ""))
     return out
 
 
@@ -682,8 +697,10 @@ def parse_sarif(path, base, tool="CodeQL"):
             except (TypeError, ValueError):
                 sev = {"error": "High", "warning": "Medium", "note": "Low"}.get(res.get("level", rule.get("defaultConfiguration", {}).get("level")), "Info")
             pl = ((res.get("locations") or [{}])[0]).get("physicalLocation", {})
+            hlp = rule.get("help", {}).get("text") or rule.get("fullDescription", {}).get("text") or ""
             out.append(mk(tool, rid, pl.get("artifactLocation", {}).get("uri"), pl.get("region", {}).get("startLine"),
-                          sev, res.get("message", {}).get("text"), cwes(props.get("tags"), rid), base))
+                          sev, res.get("message", {}).get("text"), cwes(props.get("tags"), rid), base,
+                          link=rule.get("helpUri") or "", fix=hlp if tool == "Snyk" else ""))
     return out
 
 
@@ -696,19 +713,22 @@ def parse_sonar(path, base):
             continue
         comp = i.get("component", "")
         out.append(mk("SonarQube", i.get("rule"), comp.split(":", 1)[-1], i.get("line"),
-                      sev.get(i.get("severity"), "Info"), i.get("message"), set(), base))
+                      sev.get(i.get("severity"), "Info"), i.get("message"), set(), base,
+                      link=f"{CFG['sonar_url'].rstrip('/')}/coding_rules?open={urllib.parse.quote(str(i.get('rule', '')))}"))
     hp = {"HIGH": "High", "MEDIUM": "Medium", "LOW": "Low"}
     for h in d.get("hotspots", []):
         comp = h.get("component", "")
         out.append(mk("SonarQube", "hotspot:" + str(h.get("securityCategory", "")), comp.split(":", 1)[-1], h.get("line"),
-                      hp.get(h.get("vulnerabilityProbability"), "Info"), h.get("message"), set(), base))
+                      hp.get(h.get("vulnerabilityProbability"), "Info"), h.get("message"), set(), base,
+                      link=f"{CFG['sonar_url'].rstrip('/')}/security_hotspots?id={urllib.parse.quote(str(d.get('projectKey', '')))}"))
     return out
 
 
 SEV_RANK = {"Critical": 0, "High": 1, "Medium": 2, "Low": 3, "Info": 4}
 
 
-def compare(allf):
+def compare(allf, tol=None):
+    tol = LINE_TOL if tol is None else tol
     byfile = {}
     for f in allf:
         byfile.setdefault(f["fkey"], []).append(f)
@@ -719,7 +739,7 @@ def compare(allf):
         for f in items:
             for c in clusters:
                 r = c[0]
-                if abs(r["line"] - f["line"]) <= LINE_TOL and (not r["cwe"] or not f["cwe"] or r["cwe"] & f["cwe"]):
+                if abs(r["line"] - f["line"]) <= tol and (not r["cwe"] or not f["cwe"] or r["cwe"] & f["cwe"]):
                     c.append(f)
                     break
             else:
@@ -735,31 +755,210 @@ def compare(allf):
     return common, unique
 
 
-TOOLS = ["Semgrep", "CodeQL", "SonarQube", "Snyk"]
+# ───────────────────────── fix knowledge base + code snippets ─────────────────────────
+# One entry per weakness (CWE). Plain advice, not tool output; shown in the report's "How to fix" popup.
+FIX_KB = {
+    89: ("SQL injection", "User input is joined into an SQL string, so an attacker can change the query (read, change or delete data).",
+         ["Use prepared statements / parameterised queries; never build SQL with + or String.format.",
+          "If a table or column name must vary, pick it from a fixed allow-list.",
+          "Run the database account with the least rights it needs."],
+         'String q = "SELECT * FROM users WHERE name = \'" + name + "\'";\nstmt.executeQuery(q);',
+         'PreparedStatement ps = con.prepareStatement("SELECT * FROM users WHERE name = ?");\nps.setString(1, name);\nps.executeQuery();', "A03 Injection"),
+    78: ("OS command injection", "Input reaches a shell command, so an attacker can run their own commands on the server.",
+         ["Avoid running shell commands; use a library API instead.",
+          "If you must, pass arguments as a list (no shell) and validate each one against an allow-list.",
+          "Never concatenate input into a command string."],
+         'Runtime.getRuntime().exec("ping " + host);',
+         'new ProcessBuilder("ping", "-c", "1", validatedHost).start();', "A03 Injection"),
+    79: ("Cross-site scripting (XSS)", "Input is written into the page without encoding, so an attacker can run script in another user's browser.",
+         ["Encode output for where it lands (HTML, attribute, JS, URL): JSTL <c:out>, OWASP Java Encoder, or the template engine's auto-escape.",
+          "Do not use innerHTML / document.write with input; use textContent.",
+          "Add a Content-Security-Policy header as a second layer."],
+         'out.println("<p>" + request.getParameter("q") + "</p>");',
+         'out.println("<p>" + Encode.forHtml(request.getParameter("q")) + "</p>");', "A03 Injection"),
+    22: ("Path traversal", "A file name from the user is used as a path, so ../ lets an attacker read or write other files.",
+         ["Do not build paths from user input; map an id to a known file instead.",
+          "Resolve the final path (getCanonicalPath / Path.normalize) and check it is still inside the allowed folder.",
+          "Reject names containing .. or path separators."],
+         'new File(baseDir, request.getParameter("f"))',
+         'Path p = base.resolve(name).normalize();\nif (!p.startsWith(base)) throw new SecurityException("bad path");', "A01 Broken Access Control"),
+    90: ("LDAP injection", "Input is placed into an LDAP filter, so an attacker can change what the directory returns.",
+         ["Escape filter values (e.g. Spring LdapEncoder.filterEncode) or use parameterised filters.", "Validate input against an allow-list."],
+         '"(uid=" + user + ")"', 'String f = "(uid=" + LdapEncoder.filterEncode(user) + ")";', "A03 Injection"),
+    643: ("XPath injection", "Input is placed into an XPath query.",
+          ["Use parameterised XPath (XPathVariableResolver) instead of string concatenation.", "Validate input against an allow-list."],
+          '"//user[name=\'" + n + "\']"', 'xpath.setXPathVariableResolver(...); // use $name in the expression', "A03 Injection"),
+    611: ("XML external entity (XXE)", "The XML parser resolves external entities, so an attacker can read local files or call internal URLs.",
+          ["Disable DTDs and external entities on every parser (DocumentBuilderFactory, SAXParserFactory, XMLInputFactory, TransformerFactory).",
+           "Set FEATURE_SECURE_PROCESSING."],
+          'DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(in);',
+          'DocumentBuilderFactory f = DocumentBuilderFactory.newInstance();\nf.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);\nf.setXIncludeAware(false);', "A05 Security Misconfiguration"),
+    94: ("Code injection", "Input is evaluated as code (eval, script engine, expression language).",
+         ["Do not evaluate user input; use a data format (JSON) and a fixed set of actions.", "If a script engine is unavoidable, sandbox it and allow-list the inputs."],
+         'engine.eval(request.getParameter("expr"));', '// map the input to a fixed set of operations\nswitch (op) { case "sum": ...; }', "A03 Injection"),
+    117: ("Log injection / forging", "Input containing line breaks is written to a log, so an attacker can fake log lines.",
+          ["Strip or encode CR/LF in logged values.", "Use structured logging (JSON) with parameters."],
+          'log.info("login " + user);', 'log.info("login {}", user.replaceAll("[\\r\\n]", "_"));', "A09 Logging Failures"),
+    93: ("CRLF injection", "Input with CR/LF is used in a header or log.", ["Remove \\r and \\n from the value before use.", "Use the framework's header APIs, which reject them."],
+         'response.setHeader("X", v);', 'response.setHeader("X", v.replaceAll("[\\r\\n]", ""));', "A03 Injection"),
+    798: ("Hard-coded credentials", "A password, key or token is in the source, so anyone with the code or the compiled file has it.",
+          ["Move secrets to environment variables or a secret manager (Vault, AWS/Azure/GCP secrets).", "Rotate the exposed secret now; treat it as leaked.",
+           "Add secret scanning to CI."],
+          'String password = "Admin@123";', 'String password = System.getenv("DB_PASSWORD");', "A07 Authentication Failures"),
+    327: ("Weak cryptography", "A broken or weak algorithm (MD5, SHA-1, DES, RC4, ECB mode) is used.",
+          ["Use AES-256-GCM for encryption and SHA-256 or better for hashing.", "For passwords use bcrypt, scrypt or Argon2, with a salt.", "Do not invent your own crypto."],
+          'MessageDigest.getInstance("MD5");\nCipher.getInstance("DES");', 'MessageDigest.getInstance("SHA-256");\nCipher.getInstance("AES/GCM/NoPadding");', "A02 Cryptographic Failures"),
+    328: ("Weak hash", "A weak hash is used for something security-related.", ["Use SHA-256+ for integrity; bcrypt/Argon2 for passwords."],
+          'MessageDigest.getInstance("SHA-1");', 'MessageDigest.getInstance("SHA-256");', "A02 Cryptographic Failures"),
+    330: ("Insecure randomness", "A predictable random generator is used for tokens, passwords or ids.",
+          ["Use SecureRandom (Java) / secrets (Python) / crypto.randomBytes (Node) for anything security related."],
+          'new Random().nextInt();', 'new SecureRandom().nextInt();', "A02 Cryptographic Failures"),
+    295: ("Certificate / hostname not validated", "TLS checks are switched off, so a man-in-the-middle can read and change traffic.",
+          ["Remove the trust-all TrustManager and the allow-all HostnameVerifier.", "Use the default verifier; add your CA to the trust store if you use a private CA."],
+          'HttpsURLConnection.setDefaultHostnameVerifier((h, s) -> true);', '// delete the override; use the platform default', "A02 Cryptographic Failures"),
+    319: ("Cleartext transmission", "Data is sent over plain HTTP / an unencrypted channel.",
+          ["Use HTTPS/TLS everywhere; add HSTS.", "Redirect HTTP to HTTPS."], 'new URL("http://api.example.com")', 'new URL("https://api.example.com")', "A02 Cryptographic Failures"),
+    352: ("Cross-site request forgery (CSRF)", "A state-changing request has no token, so another site can make the user's browser send it.",
+          ["Use the framework's CSRF protection (token per session/request).", "Set SameSite=Lax/Strict on session cookies.", "Require re-auth for sensitive actions."],
+          '<form method="post" action="/transfer">', '<form method="post" action="/transfer">\n  <input type="hidden" name="_csrf" value="${csrfToken}">', "A01 Broken Access Control"),
+    502: ("Unsafe deserialization", "Untrusted data is turned back into objects, which can run attacker code.",
+          ["Do not deserialize untrusted data; use JSON with fixed types.", "If unavoidable, use an allow-list ObjectInputFilter and sign the data."],
+          'new ObjectInputStream(in).readObject();', 'ois.setObjectInputFilter(ObjectInputFilter.Config.createFilter("com.app.dto.*;!*"));', "A08 Integrity Failures"),
+    601: ("Open redirect", "The redirect target comes from the user, so phishing links can use your domain.",
+          ["Redirect only to relative paths or to an allow-list of hosts.", "Map ids to targets instead of accepting URLs."],
+          'response.sendRedirect(request.getParameter("next"));', 'if (!ALLOWED.contains(next)) next = "/home";\nresponse.sendRedirect(next);', "A01 Broken Access Control"),
+    918: ("Server-side request forgery (SSRF)", "The server fetches a URL chosen by the user, so it can be pointed at internal services.",
+          ["Allow-list the hosts and schemes; block private/link-local IPs after DNS resolution.", "Do not follow redirects blindly; do not return raw responses."],
+          'new URL(request.getParameter("u")).openStream();', 'if (!ALLOWED_HOSTS.contains(url.getHost())) throw new SecurityException();', "A10 SSRF"),
+    614: ("Cookie without Secure flag", "The cookie can be sent over plain HTTP.", ["cookie.setSecure(true); or <secure>true</secure> in web.xml."],
+          'Cookie c = new Cookie("sid", id);', 'c.setSecure(true);', "A05 Security Misconfiguration"),
+    1004: ("Cookie without HttpOnly", "Script in the page can read the cookie.", ["cookie.setHttpOnly(true); also set SameSite."],
+           'Cookie c = new Cookie("sid", id);', 'c.setHttpOnly(true);', "A05 Security Misconfiguration"),
+    434: ("Unrestricted file upload", "Uploaded files are accepted without checks, so an attacker can upload a script.",
+          ["Allow-list extensions and content types, check magic bytes, limit size.", "Store outside the web root with a random name; never execute uploads."],
+          'file.transferTo(new File(dir, file.getOriginalFilename()));', 'String name = UUID.randomUUID() + ".png"; // after type + size checks', "A04 Insecure Design"),
+    209: ("Sensitive data in error messages", "Stack traces or internal details are shown to the user.",
+          ["Return a generic error to the user and log the details on the server.", "Turn off debug and stack traces in production."],
+          'e.printStackTrace(); out.print(e);', 'log.error("failed", e);\nout.print("Something went wrong");', "A05 Security Misconfiguration"),
+    200: ("Information exposure", "Data is exposed to people who should not see it.", ["Return only the fields needed; check authorisation before returning data."],
+          '', '', "A01 Broken Access Control"),
+    1021: ("Clickjacking", "The page can be framed by another site.", ["Send X-Frame-Options: DENY (or CSP frame-ancestors 'self')."],
+           '', 'response.setHeader("Content-Security-Policy", "frame-ancestors \'self\'");', "A05 Security Misconfiguration"),
+    942: ("Permissive CORS", "Any site is allowed to call the API from a browser.", ["Allow-list the exact origins; do not combine * with credentials."],
+          'Access-Control-Allow-Origin: *', 'Access-Control-Allow-Origin: https://app.example.com', "A05 Security Misconfiguration"),
+    639: ("Insecure direct object reference (IDOR)", "A record id from the request is used without checking the user may access it.",
+          ["Check ownership / role on the server for every object access.", "Use per-user scoped queries (WHERE owner = :user)."],
+          'repo.findById(request.getParameter("id"))', 'repo.findByIdAndOwner(id, currentUser)', "A01 Broken Access Control"),
+}
+FIX_KB[259] = FIX_KB[321] = FIX_KB[798]
+FIX_KB[338] = FIX_KB[330]
+FIX_KB[916] = FIX_KB[326] = FIX_KB[327]
+FIX_KB[297] = FIX_KB[295]
+FIX_KB[23] = FIX_KB[36] = FIX_KB[73] = FIX_KB[22]
+FIX_KB[564] = FIX_KB[89]
+FIX_KB[80] = FIX_KB[79]
+FIX_KB[776] = FIX_KB[611]
+KEYWORDS = [  # (regex on rule + message, CWE) used when a tool gives no CWE (SonarQube)
+    (r"sql", 89), (r"xss|cross.site scripting|script injection", 79), (r"path.?traversal|path.?injection|directory traversal", 22),
+    (r"hard.?coded|hardcoded|credential|password", 798), (r"random", 330), (r"md5|sha-?1\b|weak (hash|crypto|cipher)|\bdes\b|\becb\b|rc4", 327),
+    (r"xxe|xml external|doctype|entity", 611), (r"deserializ", 502), (r"csrf|cross.site request", 352), (r"redirect", 601), (r"ssrf|server.side request", 918),
+    (r"command|exec\(|shell", 78), (r"ldap", 90), (r"xpath", 643), (r"log.?inj|crlf|forg", 117), (r"secure flag|cookie.*secure", 614),
+    (r"httponly", 1004), (r"tls|ssl|certificate|trustmanager|hostname", 295), (r"cors", 942), (r"cleartext|http://|unencrypted", 319),
+    (r"stack ?trace|printstacktrace|error message", 209), (r"upload", 434), (r"frame|clickjack", 1021), (r"code injection|eval", 94),
+]
+
+
+def infer_cwe(f):
+    for c in sorted(f["cwe"]):
+        if c in FIX_KB:
+            return c
+    txt = (f["rule"] + " " + f["msg"]).lower()
+    for rx, c in KEYWORDS:
+        if re.search(rx, txt):
+            return c
+    return 0
+
+
+_SRC_CACHE = {}
+
+
+def read_src(base, rel):
+    """Lines of a scanned source file, or None. Falls back to a suffix search because Sonar/CodeQL paths can lack the sub-folder."""
+    key = (str(base), rel.lower())
+    if key in _SRC_CACHE:
+        return _SRC_CACHE[key]
+    lines = None
+    try:
+        b = Path(base)
+        p = b / rel
+        if not p.is_file():
+            p = None
+            tail = rel.replace("\\", "/").lower()
+            for q in b.rglob(Path(rel).name):
+                if str(q).replace("\\", "/").lower().endswith(tail):
+                    p = q
+                    break
+        if p and p.stat().st_size < 5_000_000:
+            lines = p.read_text("utf-8", errors="replace").splitlines()
+    except Exception:
+        lines = None
+    _SRC_CACHE[key] = lines
+    return lines
+
+
+def snippet(base, rel, line, ctx):
+    ls = read_src(base, rel)
+    if not ls or line < 1 or line > len(ls):
+        return None
+    a, z = max(1, line - ctx), min(len(ls), line + ctx)
+    return {"s": a, "l": [x[:300] for x in ls[a - 1:z]]}
+
+
+TOOLS = ["Semgrep", "CodeQL", "SonarQube", "Snyk", "Bearer", "Aikido"]
 E = html.escape
+PARSERS = {"Semgrep": parse_semgrep, "CodeQL": parse_sarif, "SonarQube": parse_sonar, "Snyk": lambda p, b: parse_sarif(p, b, "Snyk"),
+           "Bearer": lambda p, b: parse_sarif(p, b, "Bearer"), "Aikido": lambda p, b: parse_sarif(p, b, "Aikido")}
 
 
-def build_report(prj, dest, name, files, base, job):
-    parsers = {"Semgrep": parse_semgrep, "CodeQL": parse_sarif, "SonarQube": parse_sonar,
-               "Snyk": lambda p, b: parse_sarif(p, b, "Snyk")}
+def tool_files(prj):
+    """The scanner result files that exist for a project, with finding counts (used by the Export dialog)."""
+    name, dest, base = safe(prj["name"]), Path(prj["dest"]), Path(prj["dest"]) / f"{safe(prj['name'])}_work" / "src"
+    names = {"Semgrep": f"{name}_semgrep.json", "CodeQL": f"{name}_codeql.sarif", "SonarQube": f"{name}_sonarqube.json", "Snyk": f"{name}_snyk.sarif",
+             "Bearer": f"{name}_bearer.sarif", "Aikido": f"{name}_aikido.sarif"}
+    out = []
+    for t in TOOLS:
+        p = dest / names[t]
+        item = {"tool": t, "file": names[t], "exists": p.is_file()}
+        if p.is_file():
+            item["size"] = p.stat().st_size
+            item["time"] = time.strftime("%Y-%m-%d %H:%M", time.localtime(p.stat().st_mtime))
+            try:
+                item["count"] = len(PARSERS[t](p, base))
+            except Exception:
+                item["count"] = None
+        out.append(item)
+    return out
+
+
+def build_report(prj, dest, name, files, base, job, opts=None):
+    opts = opts or {}
+    ctx = max(0, min(int(opts.get("context", 5) or 0), 30))
+    tol = max(0, min(int(opts.get("tol", LINE_TOL) or 0), 50))
     allf, counts = [], {}
     for t in TOOLS:
         p = dest / files[t] if t in files else None
-        if p is None:
-            continue
-        if p.exists():
+        if p is not None and p.exists():
             try:
-                items = parsers[t](p, base)
+                items = PARSERS[t](p, base)
                 allf += items
                 counts[t] = len(items)
             except Exception as e:
                 job.log(f"Could not read {p.name}: {e}", "err")
     if not counts:
         raise Skip("No scanner reports found to compare.")
-    common, unique = compare(allf)
-    shown = [t for t in TOOLS if t in counts or t != "Snyk"]  # Snyk only appears when it was run
-    ths = "".join(f"<th>{t}</th>" for t in shown)
-    empty_c, empty_u = f"<tr><td colspan={5 + len(shown)}>None</td></tr>", "<tr><td colspan=6>None</td></tr>"
+    want = opts.get("tools")
+    on = [t for t in counts if not want or t in want] or list(counts)
+    common, unique = compare([f for f in allf if f["tool"] in on], tol)
     with open(dest / f"{name}_comparison.csv", "w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
         w.writerow(["Category", "File", "Line", "Severity", "Found by", "Rules", "Message"])
@@ -768,57 +967,174 @@ def build_report(prj, dest, name, files, base, job):
                         "+".join(sorted({x["tool"] for x in c})), " | ".join(f"{x['tool']}:{x['rule']}" for x in c), c[0]["msg"]])
         for x in unique:
             w.writerow(["UNIQUE", x["file"], x["line"], x["sev"], x["tool"], x["rule"], x["msg"]])
-    badge = lambda s: f'<span class="b {s}">{s}</span>'
-    cards = "".join(f'<div class="card"><b>{counts[t]}</b><span>{t}</span></div>' if t in counts else
-                    f'<div class="card off"><b>-</b><span>{t} (no report)</span></div>' for t in shown)
-    cards += f'<div class="card ok"><b>{len(common)}</b><span>Common</span></div><div class="card warn"><b>{len(unique)}</b><span>Unique</span></div>'
-    crow = ""
-    for i, c in enumerate(common, 1):
-        tl = sorted({x["tool"] for x in c})
-        cells = "".join("<td>" + ("<br>".join(f"{E(x['rule'])}" for x in c if x["tool"] == t) or "-") + "</td>" for t in shown)
-        crow += (f"<tr><td>{i}</td><td>{E(c[0]['file'])}:{c[0]['line']}</td>"
-                 f"<td>{badge(min((x['sev'] for x in c), key=SEV_RANK.get))}</td><td>{len(tl)}/{len(shown)} {E(', '.join(tl))}</td>{cells}"
-                 f"<td>{E(c[0]['msg'])}</td></tr>")
-    urow = "".join(f"<tr><td>{i}</td><td>{E(x['tool'])}</td><td>{badge(x['sev'])}</td><td>{E(x['rule'])}</td>"
-                   f"<td>{E(x['file'])}:{x['line']}</td><td>{E(x['msg'])}</td></tr>" for i, x in enumerate(unique, 1))
-    page = f"""<!doctype html><meta charset=utf-8><title>{E(prj['name'])} - combined report</title>
-<style>body{{font:14px system-ui,sans-serif;margin:24px;color:#1b1f24}}h1{{margin:0 0 4px}}h2{{margin-top:28px}}
-.cards{{display:flex;gap:10px;flex-wrap:wrap;margin:16px 0}}.card{{border:1px solid #d0d7de;border-radius:8px;padding:10px 16px;min-width:110px}}
-.card b{{display:block;font-size:24px}}.card.ok{{border-color:#1a7f37}}.card.warn{{border-color:#bf8700}}.card.off{{opacity:.5}}
-table{{border-collapse:collapse;width:100%;margin-top:8px}}th,td{{border:1px solid #d0d7de;padding:6px 8px;text-align:left;vertical-align:top;word-break:break-word}}
-th{{background:#f6f8fa}}.b{{padding:1px 8px;border-radius:10px;color:#fff;font-size:12px}}.Critical{{background:#8250df}}.High{{background:#cf222e}}
-.Medium{{background:#bf8700}}.Low{{background:#0969da}}.Info{{background:#6e7781}}input{{padding:6px;width:300px;margin:8px 0}}small{{color:#57606a}}</style>
-<h1>{E(prj['name'])} - combined scan report</h1>
-<small>Input: {E(src_label(prj))} &middot; Generated {time.strftime('%Y-%m-%d %H:%M')} by ScanHub {E(VERSION)} &middot; Same file and lines within {LINE_TOL} of each other (and matching CWE when both tools give one) = same finding.</small>
-<div class=cards>{cards}</div>
-<input id=q placeholder="Filter tables..." oninput="f()">
-<h2>Common findings (reported by 2 or more tools)</h2>
-<table id=t1><tr><th>#</th><th>File:Line</th><th>Severity</th><th>Found by</th>{ths}<th>Message</th></tr>{crow or empty_c}</table>
-<h2>Unique findings (reported by only one tool)</h2>
-<table id=t2><tr><th>#</th><th>Tool</th><th>Severity</th><th>Rule</th><th>File:Line</th><th>Message</th></tr>{urow or empty_u}</table>
-<script>function f(){{var q=document.getElementById('q').value.toLowerCase();document.querySelectorAll('table tr:not(:first-child)').forEach(function(r){{r.style.display=r.textContent.toLowerCase().indexOf(q)<0?'none':''}})}}</script>"""
+    snips, rows, kb, miss = {}, [], {}, 0
+    for f in allf:
+        k = infer_cwe(f)
+        if k:
+            v = FIX_KB[k]
+            kb[str(k)] = [v[0], v[1], v[2], v[3], v[4], v[5]]
+        r = {"tool": f["tool"], "rule": f["rule"], "file": f["file"], "fk": f["fkey"], "line": f["line"], "sev": f["sev"], "msg": f["msg"],
+             "cwe": sorted(f["cwe"]), "link": f["link"], "fix": f["fix"], "k": k}
+        key = f"{f['fkey']}|{f['line']}"
+        if key not in snips:
+            snips[key] = snippet(base, f["file"], f["line"], ctx) if ctx >= 0 and f["line"] else None
+        if snips[key]:
+            r["sn"] = key
+        else:
+            miss += 1
+        rows.append(r)
+    data = {"meta": {"name": safe(prj["name"]), "input": src_label(prj), "time": time.strftime("%Y-%m-%d %H:%M"), "ver": VERSION, "ctx": ctx, "tol": tol},
+            "tools": [{"name": t, "n": counts[t], "on": t in on} for t in TOOLS if t in counts],
+            "f": rows, "sn": {k: v for k, v in snips.items() if v}, "kb": kb}
+    blob = json.dumps(data, separators=(",", ":")).replace("<", "\\u003c").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+    page = REPORT_HTML.replace("__TITLE__", E(prj["name"])).replace("__DATA__", blob)
     (dest / f"{name}_combined_report.html").write_text(page, "utf-8")
-    job.log(f"Report: {len(common)} common, {len(unique)} unique findings -> {name}_combined_report.html")
+    job.log(f"Report: {len(common)} common, {len(unique)} unique findings from {', '.join(on)} -> {name}_combined_report.html")
+    if miss:
+        job.log(f"{miss} finding(s) have no code snippet (source file not found under the scan folder).", "warn")
+
+
+
+REPORT_HTML = r'''<!doctype html><html lang=en data-theme=light><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<title>__TITLE__ - ScanHub report</title>
+<style>
+:root{--bg:#f5f7fb;--card:#fff;--tx:#1b2330;--mu:#667085;--bd:#e3e8ef;--ac:#4f46e5;--code:#0f172a;--codetx:#e2e8f0;--hit:#7f1d1d55}
+html[data-theme=dark]{--bg:#0b1020;--card:#131a2e;--tx:#e6ebf5;--mu:#93a0b8;--bd:#243049;--ac:#818cf8;--code:#070b17;--codetx:#dbe4f3;--hit:#ef444455}
+*{box-sizing:border-box}body{margin:0;font:14px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;background:var(--bg);color:var(--tx)}
+header{padding:22px 28px 8px}h1{margin:0;font-size:22px}small,.mu{color:var(--mu)}main{padding:0 28px 60px;max-width:1500px;margin:auto}
+.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0}
+button,select,input{font:inherit;color:inherit}button{background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:6px 12px;cursor:pointer}
+button:hover{border-color:var(--ac)}button.p{background:var(--ac);color:#fff;border-color:var(--ac)}button.on{background:var(--ac);color:#fff;border-color:var(--ac)}
+input[type=search],input[type=number],select{background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:6px 10px}input[type=search]{min-width:260px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(310px,1fr));gap:14px;margin:14px 0}
+.box{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:14px 16px}.box h3{margin:0 0 10px;font-size:13px;color:var(--mu);text-transform:uppercase;letter-spacing:.05em}
+.cards{display:flex;gap:12px;flex-wrap:wrap}.kpi{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:10px 18px;min-width:120px}.kpi b{display:block;font-size:26px}
+.kpi.ok{border-color:#16a34a}.kpi.wn{border-color:#d97706}
+.br{display:flex;align-items:center;gap:8px;margin:5px 0;font-size:13px}.br i{display:block;height:10px;border-radius:5px;min-width:2px}.br span:first-child{width:92px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tc label{display:inline-flex;gap:6px;align-items:center;background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:5px 10px;cursor:pointer}
+.tc label.off{opacity:.55}.tc input{accent-color:var(--ac)}
+.sb{padding:1px 9px;border-radius:99px;color:#fff;font-size:12px;font-weight:600;white-space:nowrap}
+.Critical{background:#7c3aed}.High{background:#dc2626}.Medium{background:#d97706}.Low{background:#2563eb}.Info{background:#64748b}
+.tg{display:inline-block;padding:0 8px;border-radius:6px;background:var(--bg);border:1px solid var(--bd);font-size:12px;margin-right:4px}
+.row{background:var(--card);border:1px solid var(--bd);border-radius:10px;margin:6px 0;overflow:hidden}.row.open{border-color:var(--ac)}
+.hd{display:flex;gap:10px;align-items:center;padding:9px 12px;cursor:pointer;flex-wrap:wrap}.hd:hover{background:var(--bg)}
+.chev{transition:transform .15s;color:var(--mu)}.row.open .chev{transform:rotate(90deg)}
+.fl{font:13px ui-monospace,Menlo,monospace;font-weight:600}.ms{color:var(--mu);flex:1;min-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bd{display:none;padding:4px 14px 14px;border-top:1px solid var(--bd)}.row.open .bd{display:block}
+pre.code{background:var(--code);color:var(--codetx);border-radius:8px;padding:8px 0;overflow:auto;font:12.5px/1.55 ui-monospace,Menlo,monospace;margin:8px 0}
+.ln{display:flex}.ln.hit{background:var(--hit)}.ln span:first-child{width:52px;flex:none;text-align:right;padding-right:12px;color:#64748b;user-select:none}.ln span:last-child{white-space:pre;padding-right:12px}
+table.it{width:100%;border-collapse:collapse;margin:6px 0}.it td,.it th{text-align:left;padding:5px 8px;border-bottom:1px solid var(--bd);vertical-align:top}.it th{color:var(--mu);font-weight:500}
+a{color:var(--ac)}.act{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px}
+.modal{position:fixed;inset:0;background:#0009;display:none;align-items:center;justify-content:center;padding:20px;z-index:9}.modal.show{display:flex}
+.dlg{background:var(--card);border-radius:14px;max-width:760px;width:100%;max-height:90vh;overflow:auto;padding:20px 24px;border:1px solid var(--bd)}
+.dlg h2{margin:0 0 4px}.dlg h4{margin:16px 0 4px}.dlg ol{margin:4px 0 4px 20px;padding:0}.dlg pre{white-space:pre-wrap;margin:4px 0}
+.good{border-left:3px solid #16a34a;padding-left:6px}.badc{border-left:3px solid #dc2626;padding-left:6px}
+.st{border-radius:6px;border:1px solid var(--bd);padding:3px 6px;background:var(--card)}
+@media print{header button,.bar,.act,.modal{display:none!important}.bd{display:block!important}body{background:#fff}}
+</style></head><body>
+<header><h1>__TITLE__ - scan report</h1><small id=meta></small>
+<div class=bar><button id=th>Dark / light</button><button onclick=print()>Print / PDF</button><button id=csv>Download CSV</button><button id=tri>Download triage</button></div></header>
+<main>
+<div class=cards id=kpis></div>
+<div class=grid><div class=box><h3>Severity</h3><div id=c_sev></div></div><div class=box><h3>Findings per tool</h3><div id=c_tool></div></div>
+<div class=box><h3>Most affected files</h3><div id=c_file></div></div><div class=box><h3>Tool overlap (shared findings)</h3><div id=c_ov></div></div></div>
+<div class=box><h3>Compare these tools (tick / untick, results update)</h3><div class="bar tc" id=tools></div>
+<div class=bar><span class=mu>Same finding when in the same file and within</span><input id=tol type=number min=0 max=50 style="width:70px"><span class=mu>lines (and matching CWE when both tools give one)</span></div></div>
+<div class=bar style="margin-top:14px"><input id=q type=search placeholder="Search file, rule, message ...  ( / )">
+<span id=cats></span><span id=sevs></span>
+<select id=stf><option value="">Any status</option><option>Open</option><option>Confirmed</option><option>False positive</option><option>Fixed</option><option>Accepted risk</option></select>
+<select id=sort><option value=sev>Sort: severity</option><option value=file>Sort: file</option><option value=tools>Sort: most tools</option></select>
+<button id=grp>Group by file</button><button id=exp>Expand all</button><button id=col>Collapse all</button><span class=mu id=cnt></span></div>
+<div id=list></div><div class=bar><button id=more style="display:none">Show more</button></div>
+</main>
+<div class=modal id=md><div class=dlg id=mdc></div></div>
+<script type="application/json" id=data>__DATA__</script>
+<script>
+const D=JSON.parse(document.getElementById('data').textContent),$=s=>document.querySelector(s),SEV=['Critical','High','Medium','Low','Info'],RK={Critical:0,High:1,Medium:2,Low:3,Info:4};
+const SC={Critical:'#7c3aed',High:'#dc2626',Medium:'#d97706',Low:'#2563eb',Info:'#64748b'},TC={Semgrep:'#0ea5e9',CodeQL:'#16a34a',SonarQube:'#f59e0b',Snyk:'#a855f7',Bearer:'#ec4899',Aikido:'#14b8a6'};
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const TK='sh-tri-'+D.meta.name;let TRI={};try{TRI=JSON.parse(localStorage.getItem(TK)||'{}')}catch(e){}
+const S={tools:new Set(D.tools.filter(t=>t.on).map(t=>t.name)),tol:D.meta.tol,cat:'all',sev:new Set(SEV),q:'',st:'',sort:'sev',grp:false,lim:150,open:new Set()};
+let CL=[];
+function cluster(){const by={};D.f.forEach(f=>{if(S.tools.has(f.tool))(by[f.fk]=by[f.fk]||[]).push(f)});CL=[];
+ Object.values(by).forEach(it=>{it.sort((a,b)=>a.line-b.line);const cs=[];
+  it.forEach(f=>{let hit=null;for(const c of cs){const r=c[0];if(Math.abs(r.line-f.line)<=S.tol&&(!r.cwe.length||!f.cwe.length||r.cwe.some(x=>f.cwe.includes(x)))){hit=c;break}}hit?hit.push(f):cs.push([f])});
+  cs.forEach(c=>{const tl=[...new Set(c.map(x=>x.tool))];const sev=c.map(x=>x.sev).sort((a,b)=>RK[a]-RK[b])[0];
+   const k=c.find(x=>x.k);CL.push({items:c,file:c[0].file,line:c[0].line,tools:tl,sev:sev,common:tl.length>1,kb:k?k.k:0,key:c[0].fk+'|'+c[0].line+'|'+c[0].rule})})});
+ CL.forEach((c,i)=>c.id=i)}
+const stOf=c=>TRI[c.key]||'Open';
+function vis(){const q=S.q.toLowerCase();let r=CL.filter(c=>S.sev.has(c.sev)&&(S.cat==='all'||(S.cat==='common'?c.common:S.cat==='unique'?!c.common:c.tools.length>=+S.cat))&&(!S.st||stOf(c)===S.st)&&(!q||(c.file+' '+c.items.map(x=>x.rule+' '+x.msg).join(' ')).toLowerCase().includes(q)));
+ r.sort((a,b)=>S.sort==='file'?a.file.localeCompare(b.file)||a.line-b.line:S.sort==='tools'?b.tools.length-a.tools.length||RK[a.sev]-RK[b.sev]:RK[a.sev]-RK[b.sev]||b.tools.length-a.tools.length||a.file.localeCompare(b.file));return r}
+function bars(el,rows,col){const m=Math.max(1,...rows.map(r=>r[1]));$(el).innerHTML=rows.length?rows.map(r=>`<div class=br><span title="${esc(r[0])}">${esc(r[0])}</span><i style="width:${Math.max(2,r[1]/m*60)}%;background:${col(r[0])}"></i><b>${r[1]}</b></div>`).join(''):'<span class=mu>none</span>'}
+function stats(){const com=CL.filter(c=>c.common).length;$('#kpis').innerHTML=`<div class=kpi><b>${CL.length}</b>Issues</div><div class="kpi ok"><b>${com}</b>Common (2+ tools)</div><div class="kpi wn"><b>${CL.length-com}</b>Unique (1 tool)</div>`+
+ D.tools.map(t=>`<div class=kpi style="opacity:${S.tools.has(t.name)?1:.4}"><b>${t.n}</b>${t.name}</div>`).join('');
+ bars('#c_sev',SEV.map(s=>[s,CL.filter(c=>c.sev===s).length]),k=>SC[k]);
+ bars('#c_tool',[...S.tools].map(t=>[t,CL.filter(c=>c.tools.includes(t)).length]),k=>TC[k]||'#64748b');
+ const fc={};CL.forEach(c=>fc[c.file]=(fc[c.file]||0)+1);bars('#c_file',Object.entries(fc).sort((a,b)=>b[1]-a[1]).slice(0,8).map(([f,n])=>[f.split('/').slice(-2).join('/'),n]),()=>'#4f46e5');
+ const ts=[...S.tools],ov=[];for(let i=0;i<ts.length;i++)for(let j=i+1;j<ts.length;j++)ov.push([ts[i]+' + '+ts[j],CL.filter(c=>c.tools.includes(ts[i])&&c.tools.includes(ts[j])).length]);bars('#c_ov',ov,()=>'#16a34a')}
+function snip(c){let it=c.items.find(x=>x.sn);if(!it)return '<div class=mu>Source file not found in the scanned files, so no snippet.</div>';
+ const sn=D.sn[it.sn],hits=new Set(c.items.map(x=>x.line));return `<div class=mu>${esc(it.file)} - lines ${sn.s}-${sn.s+sn.l.length-1}</div><pre class=code>`+sn.l.map((t,i)=>{const n=sn.s+i;return `<div class="ln${hits.has(n)?' hit':''}"><span>${n}</span><span>${esc(t)||' '}</span></div>`}).join('')+'</pre>'}
+function body(c){return snip(c)+`<table class=it><tr><th>Tool</th><th>Severity</th><th>Rule</th><th>Line</th><th>Message</th></tr>`+c.items.map(x=>`<tr><td>${esc(x.tool)}</td><td><span class="sb ${x.sev}">${x.sev}</span></td><td>${x.link?`<a href="${esc(x.link)}" target=_blank rel=noopener>${esc(x.rule)}</a>`:esc(x.rule)}</td><td>${x.line}</td><td>${esc(x.msg)}</td></tr>`).join('')+'</table>'+
+ `<div class=act><button class=p onclick="fix(${c.id})">How to fix</button><button onclick="cp(${c.id})">Copy details</button><label>Status <select class=st onchange="setSt(${c.id},this.value)">`+['Open','Confirmed','False positive','Fixed','Accepted risk'].map(s=>`<option${stOf(c)===s?' selected':''}>${s}</option>`).join('')+'</select></label></div>'}
+function row(c){const o=S.open.has(c.id);return `<div class="row${o?' open':''}" id=r${c.id}><div class=hd onclick="tg(${c.id})"><span class=chev>&#9656;</span><span class="sb ${c.sev}">${c.sev}</span><span class=fl>${esc(c.file.split('/').slice(-2).join('/'))}:${c.line}</span>${c.tools.map(t=>`<span class=tg style="border-color:${TC[t]||'#888'}">${t}</span>`).join('')}${c.common?`<span class=tg>${c.tools.length}/${S.tools.size}</span>`:''}${stOf(c)!=='Open'?`<span class=tg>${esc(stOf(c))}</span>`:''}<span class=ms>${esc(c.items[0].msg)}</span></div><div class=bd>${o?body(c):''}</div></div>`}
+let V=[];function render(){V=vis();$('#cnt').textContent=V.length+' shown';let h='',last=null;V.slice(0,S.lim).forEach(c=>{if(S.grp&&c.file!==last){h+=`<h4 class=fl style="margin:14px 0 2px">${esc(c.file)}</h4>`;last=c.file}h+=row(c)});$('#list').innerHTML=h||'<div class="box mu">Nothing matches.</div>';$('#more').style.display=V.length>S.lim?'':'none'}
+function refresh(){cluster();stats();render()}
+function tg(id){const e=$('#r'+id),c=CL[id];if(S.open.has(id)){S.open.delete(id);e.classList.remove('open')}else{S.open.add(id);e.classList.add('open');e.querySelector('.bd').innerHTML=body(c)}}
+function setSt(id,v){TRI[CL[id].key]=v;localStorage.setItem(TK,JSON.stringify(TRI))}
+function kbHtml(c){const k=D.kb[c.kb];let h=`<h2>How to fix</h2><div><span class="sb ${c.sev}">${c.sev}</span> <b>${esc(c.file)}:${c.line}</b></div>`;
+ if(k){h+=`<h4>${esc(k[0])}</h4><p>${esc(k[1])}</p><h4>What to do</h4><ol>${k[2].map(s=>`<li>${esc(s)}</li>`).join('')}</ol>`;
+  if(k[3])h+=`<h4>Avoid</h4><pre class="code badc">${esc(k[3])}</pre>`;if(k[4])h+=`<h4>Prefer</h4><pre class="code good">${esc(k[4])}</pre>`;
+  h+=`<h4>References</h4><div>${c.items.flatMap(x=>x.cwe).filter((v,i,a)=>a.indexOf(v)===i).map(n=>`<a target=_blank rel=noopener href="https://cwe.mitre.org/data/definitions/${n}.html">CWE-${n}</a>`).join(' &middot; ')}${k[5]?' &middot; OWASP Top 10: '+esc(k[5]):''}</div>`}
+ else h+=`<p>No built-in advice for this rule. Read the tool's own description below and the code around the line.</p>`;
+ const tf=c.items.filter(x=>x.fix);if(tf.length)h+='<h4>Suggested by the tool</h4>'+tf.map(x=>`<div class=mu>${esc(x.tool)}</div><pre class=code>${esc(x.fix)}</pre>`).join('');
+ const ln=c.items.filter(x=>x.link);if(ln.length)h+='<h4>Rule pages</h4>'+ln.map(x=>`<div><a target=_blank rel=noopener href="${esc(x.link)}">${esc(x.tool)}: ${esc(x.rule)}</a></div>`).join('');
+ return h+'<div class=act><button onclick="$(\'#md\').classList.remove(\'show\')" class=p>Close</button></div>'}
+function fix(id){$('#mdc').innerHTML=kbHtml(CL[id]);$('#md').classList.add('show')}
+function cp(id){const c=CL[id];navigator.clipboard.writeText(`${c.sev} ${c.file}:${c.line}\n`+c.items.map(x=>`[${x.tool}] ${x.rule}: ${x.msg}`).join('\n'))}
+$('#md').onclick=e=>{if(e.target.id==='md')e.target.classList.remove('show')};
+function dl(n,t,m){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([t],{type:m}));a.download=n;a.click()}
+const q2=s=>'"'+String(s).replace(/"/g,'""')+'"';
+$('#csv').onclick=()=>dl(D.meta.name+'_view.csv',['Category,File,Line,Severity,Found by,Status,Rules,Message'].concat(V.map(c=>[c.common?'COMMON':'UNIQUE',c.file,c.line,c.sev,c.tools.join('+'),stOf(c),c.items.map(x=>x.tool+':'+x.rule).join(' | '),c.items[0].msg].map(q2).join(','))).join('\n'),'text/csv');
+$('#tri').onclick=()=>dl(D.meta.name+'_triage.json',JSON.stringify(TRI,null,1),'application/json');
+$('#th').onclick=()=>{const h=document.documentElement,t=h.dataset.theme==='dark'?'light':'dark';h.dataset.theme=t;localStorage.setItem('sh-rtheme',t)};
+if(localStorage.getItem('sh-rtheme'))document.documentElement.dataset.theme=localStorage.getItem('sh-rtheme');else if(matchMedia('(prefers-color-scheme:dark)').matches)document.documentElement.dataset.theme='dark';
+$('#meta').textContent=`Input: ${D.meta.input} - generated ${D.meta.time} by ScanHub ${D.meta.ver} - snippets show ${D.meta.ctx} lines above and below`;
+$('#tools').innerHTML=D.tools.map(t=>`<label class="${t.on?'':'off'}"><input type=checkbox data-t="${t.name}" ${t.on?'checked':''}>${t.name} <span class=mu>(${t.n})</span></label>`).join('');
+$('#tools').onchange=e=>{const t=e.target.dataset.t;e.target.checked?S.tools.add(t):S.tools.delete(t);e.target.parentNode.classList.toggle('off',!e.target.checked);refresh()};
+$('#tol').value=S.tol;$('#tol').onchange=e=>{S.tol=Math.max(0,+e.target.value||0);refresh()};
+function chips(){$('#cats').innerHTML=[['all','All'],['common','Common'],['unique','Unique']].concat(S.tools.size>2?[['3','3+ tools']]:[]).map(([k,l])=>`<button class="${S.cat===k?'on':''}" data-c="${k}">${l}</button>`).join(' ');
+ $('#sevs').innerHTML=SEV.map(s=>`<button class="${S.sev.has(s)?'on':''}" data-s="${s}">${s}</button>`).join(' ')}
+$('#cats').onclick=e=>{if(e.target.dataset.c){S.cat=e.target.dataset.c;chips();render()}};
+$('#sevs').onclick=e=>{const s=e.target.dataset.s;if(s){S.sev.has(s)?S.sev.delete(s):S.sev.add(s);chips();render()}};
+$('#q').oninput=e=>{S.q=e.target.value;S.lim=150;render()};$('#stf').onchange=e=>{S.st=e.target.value;render()};$('#sort').onchange=e=>{S.sort=e.target.value;render()};
+$('#grp').onclick=e=>{S.grp=!S.grp;e.target.classList.toggle('on',S.grp);render()};
+$('#exp').onclick=()=>{V.slice(0,S.lim).forEach(c=>S.open.add(c.id));render()};$('#col').onclick=()=>{S.open.clear();render()};
+$('#more').onclick=()=>{S.lim+=200;render()};
+document.addEventListener('keydown',e=>{if(e.key==='/'&&document.activeElement.tagName!=='INPUT'){e.preventDefault();$('#q').focus()}if(e.key==='Escape')$('#md').classList.remove('show')});
+chips();refresh();
+</script></body></html>
+'''
 
 
 # ───────────────────────── pipeline ─────────────────────────
-def pipeline(pid, sel, report_only):
+def pipeline(pid, sel, report_only, opts=None):
     prj, job = PROJECTS[pid], get_job(pid)
     dest = Path(prj["dest"])
     name = safe(prj["name"])
     work = dest / f"{name}_work"
     files = {"Semgrep": f"{name}_semgrep.json", "CodeQL": f"{name}_codeql.sarif", "SonarQube": f"{name}_sonarqube.json",
-             "Snyk": f"{name}_snyk.sarif"}
+             "Snyk": f"{name}_snyk.sarif", "Bearer": f"{name}_bearer.sarif", "Aikido": f"{name}_aikido.sarif"}
     try:
         dest.mkdir(parents=True, exist_ok=True)
         work.mkdir(exist_ok=True)
         job.logfile = open(dest / f"{name}_scan.log", "a", encoding="utf-8")
         job.cancel = False
         job.running = True
-        wanted = ["report"] if report_only else ["prepare"] + [s for s in ("semgrep", "codeql", "sonarqube", "snyk") if s in sel] + ["report"]
+        wanted = ["report"] if report_only else ["prepare"] + [s for s in ("semgrep", "codeql", "sonarqube", "snyk", "bearer") if s in sel] + ["report"]
         job.steps = {s: "pending" for s in wanted}
         job.log(f"===== Scan started: {prj['name']} ({src_label(prj)}) - ScanHub {VERSION} =====")
-        job.log("Detected: " + detect_profile(get_sources(prj))["label"])
+        if get_sources(prj):
+            job.log("Detected: " + detect_profile(get_sources(prj))["label"])
         ctx = {"scan": work / "src"}
 
         def attempt(step, fn):
@@ -856,7 +1172,9 @@ def pipeline(pid, sel, report_only):
                 attempt("sonarqube", lambda: do_sonar(job, prj, ctx, dest / files["SonarQube"], work))
             if "snyk" in sel:
                 attempt("snyk", lambda: do_snyk(job, prj, ctx, dest / files["Snyk"], work))
-        attempt("report", lambda: build_report(prj, dest, name, files, ctx["scan"], job))
+            if "bearer" in sel:
+                attempt("bearer", lambda: do_bearer(job, prj, ctx, dest / files["Bearer"], work))
+        attempt("report", lambda: build_report(prj, dest, name, files, ctx["scan"], job, opts))
         job.log("===== Finished =====" if not job.cancel else "===== Cancelled =====")
     except Exception as e:
         job.log(f"Unexpected error: {e}", "err")
@@ -955,6 +1273,8 @@ def setup_info(mode=None):
     add("jadx", "jadx (decompiler for APK / JAR / WAR)", find_tool("jadx"), [brew, "install", "jadx"] if brew else None,
         None if brew else (LINKS["jadx"] if OSNAME != "mac" else "Install Homebrew from https://brew.sh, then reopen Setup"))
     npm = shutil.which("npm")
+    add("bearer", "Bearer CLI - optional extra scanner, runs locally (Java, JS/TS, Python, PHP, Ruby, Go)", find_tool("bearer"),
+        [brew, "install", "bearer/tap/bearer"] if brew else None, None if brew else "https://docs.bearer.com/guides/installation/", optional=True)
     add("snyk", "Snyk CLI - optional; Snyk Code uploads your code to Snyk's cloud. After installing run 'snyk auth' once", find_tool("snyk"),
         [brew, "install", "snyk-cli"] if brew else ([npm, "install", "-g", "snyk"] if npm else None), None, optional=True)
     if mode == "docker":
@@ -1386,7 +1706,7 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/api/config":
             c = {k: v for k, v in CFG.items() if k != "sonar_token"}
             c["sonar_token_set"] = bool(CFG["sonar_token"])
-            c["found"] = {k: find_tool(k) for k in ("semgrep", "codeql", "sonar", "jadx", "snyk")}
+            c["found"] = {k: find_tool(k) for k in ("semgrep", "codeql", "sonar", "jadx", "snyk", "bearer")}
             c["build"] = version_line()
             c["sonar_status"] = sonar_status()
             return self.send(c)
@@ -1395,6 +1715,8 @@ class H(BaseHTTPRequestHandler):
             d = default_cmds(prj)
             return self.send({"cmds": {k: get_tpl(prj, k) for k in d}, "defaults": d, "vars": PLACEHOLDERS,
                               "detected": detect_profile(get_sources(prj))["label"] if get_sources(prj) else ""})
+        if u.path == "/api/toolfiles" and q.get("id") in PROJECTS:
+            return self.send(tool_files(PROJECTS[q["id"]]))
         if u.path == "/api/update":
             return self.send({**UPD, "current": VERSION, "source_set": bool(CFG.get("update_url")), "auto": CFG.get("update_auto", "1") != "0",
                               "log_len": len(get_job("_update").lines)})
@@ -1524,7 +1846,7 @@ class H(BaseHTTPRequestHandler):
                 if job.running:
                     return self.err("Already running", 409)
                 srcs = get_sources(prj)
-                if not srcs or not all(Path(s).exists() for s in srcs):
+                if not b.get("report_only") and (not srcs or not all(Path(s).exists() for s in srcs)):
                     return self.err("Add at least one source file or folder first (all listed paths must exist)")
                 if isinstance(b.get("cmds"), dict):
                     d = default_cmds(prj)
@@ -1533,7 +1855,12 @@ class H(BaseHTTPRequestHandler):
                 if "snyk" in b.get("steps", []) and not b.get("report_only") and not b.get("snyk_ack"):
                     return self.err("Snyk Code uploads source code to Snyk's cloud. Confirm that in the app before running it.")
                 job.running = True
-                threading.Thread(target=pipeline, args=(pid, b.get("steps", []), bool(b.get("report_only"))), daemon=True).start()
+                threading.Thread(target=pipeline, args=(pid, b.get("steps", []), bool(b.get("report_only")), b.get("opts") if isinstance(b.get("opts"), dict) else None), daemon=True).start()
+                return self.send({"ok": True})
+            if u.path == "/api/reveal":
+                d = str(Path(prj["dest"]))
+                cmd = ["open", d] if OSNAME == "mac" else ["explorer", d] if OSNAME == "windows" else ["xdg-open", d]
+                subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 return self.send({"ok": True})
             if u.path == "/api/cancel":
                 job.cancel = True
@@ -1690,6 +2017,14 @@ label{display:block;margin:12px 0 5px;color:var(--muted);font-size:12px;font-wei
 <input type=file id=nFile hidden multiple><textarea id=nPath rows=2 placeholder="or paths, one per line: /path/to/app.war" style="margin-top:8px"></textarea>
 <div class=row style="margin-top:14px;justify-content:flex-end"><button class=g onclick="dNew.close()">Cancel</button><button onclick="createProject()">Create</button></div></form></dialog>
 
+<dialog id=dExp style="width:min(640px,95vw)"><form method=dialog onsubmit="return false"><b>Export report</b>
+<div class=muted style="margin:4px 0 8px">Tick the tools to compare. Only tools whose result file exists can be ticked; you can change the selection again inside the report.</div>
+<div id=xFiles></div>
+<div class=row style="margin-top:10px"><label style="margin:0">Code lines above and below each finding <input type=number id=xCtx min=0 max=30 value=5 style="width:70px"></label>
+<label style="margin:0">Same finding within <input type=number id=xTol min=0 max=50 value=3 style="width:70px"> lines</label></div>
+<div id=xMsg class=muted style="margin-top:8px"></div>
+<div class=row style="margin-top:14px;justify-content:flex-end"><button class=g onclick="dExp.close()">Close</button><button class=g onclick="api('/api/reveal',{id:xId})">Open folder</button><button id=xGo onclick="doExport()">Generate report</button></div></form></dialog>
+
 <dialog id=dSetup style="width:min(780px,95vw)"><form method=dialog onsubmit="return false"><b>Setup - install the tools and start SonarQube</b>
 <div id=setupBody class=muted style="margin-top:8px">Loading ...</div>
 <div class=row style="margin-top:12px"><button id=sRun onclick="runSetup()">Run selected</button><button id=sStart class=g onclick="startSonar()">Start SonarQube now</button><button id=sStop class=r onclick="api('/api/setup/cancel',{})">Stop</button><span class=sp style="flex:1"></span><button class=g onclick="closeSetup()">Close</button></div>
@@ -1721,7 +2056,7 @@ const $=s=>document.querySelector(s);
 const h=(t,a,...c)=>{const e=document.createElement(t);for(const k in a||{})k.startsWith('on')?e[k]=a[k]:e.setAttribute(k,a[k]);c.flat().forEach(x=>e.append(x));return e};
 async function api(p,b){const r=await fetch(p,b===undefined?{}:{method:'POST',headers:{'X-ScanHub':'1','Content-Type':'application/json'},body:JSON.stringify(b)});const d=await r.json();if(d.error){alert(d.error);throw d.error}return d}
 let P=[],cur=null,es=null,n=0,follow=true,pending=null;
-const STEPS=['prepare','semgrep','codeql','sonarqube','snyk','report'];
+const STEPS=['prepare','semgrep','codeql','sonarqube','snyk','bearer','report'];
 
 async function load(keep){P=await api('/api/projects');renderList();if(cur&&!P.find(p=>p.snap.id==cur))cur=null;if(!keep)show(cur||(P[0]&&P[0].snap.id))}
 function renderList(){const l=$('#list');l.replaceChildren(...P.map(p=>h('div',{class:'proj'+(p.snap.id==cur?' on':''),style:'animation-delay:'+(P.indexOf(p)*.05)+'s',onclick:()=>show(p.snap.id),title:p.name},h('span',{class:'av'},(p.name.trim()[0]||'?').toUpperCase(),h('i',{class:'dot'+(p.snap.running?' run':'')})),h('div',{class:'meta'},h('div',{class:'nm'},p.name),h('small',{},p.snap.running?'running...':(p.last?'last: '+p.last.time:'not run yet'))))))}
@@ -1760,6 +2095,18 @@ function connectSetup(){
 async function runSetup(){const steps=sIds.filter(i=>{const e=$('#st_'+i);return e&&e.checked&&!e.disabled});if(!steps.length){alert('Tick at least one step');return}
   await api('/api/setup/run',{steps,mode:sMode,packs:($('#packs')||{}).value||'java'})}
 async function startSonar(){if(sMode&&sMode!=='external'){await api('/api/config',{sonar_mode:sMode})}await api('/api/sonar/start',{})}
+let xId=null;
+async function openExport(id){xId=id;$('#xMsg').textContent='';const l=await api('/api/toolfiles?id='+id);const box=$('#xFiles');box.replaceChildren();
+  l.forEach(t=>{const a=h('input',{type:'checkbox','data-t':t.tool});if(t.exists)a.checked=true;else a.disabled=true;
+    box.append(h('label',{style:'display:flex;gap:10px;align-items:center;margin:4px 0;color:inherit;opacity:'+(t.exists?1:.5)},a,h('b',{style:'width:90px'},t.tool),
+      h('span',{class:'muted'},t.exists?t.file+' - '+(t.count==null?'unreadable':t.count+' findings')+' - '+t.time:t.file+' (not created'+(t.tool=='Aikido'?' - export from Aikido and save it here':'')+')')))});
+  $('#dExp').showModal()}
+async function doExport(){const tools=[...document.querySelectorAll('#xFiles input:checked')].map(e=>e.dataset.t);if(!tools.length){alert('Tick at least one tool');return}
+  $('#xMsg').textContent='Generating...';$('#xGo').disabled=true;
+  try{await api('/api/run',{id:xId,steps:[],report_only:true,opts:{tools,context:+$('#xCtx').value,tol:+$('#xTol').value}})}catch(e){$('#xGo').disabled=false;$('#xMsg').textContent='';return}
+  for(let i=0;i<120;i++){await new Promise(r=>setTimeout(r,700));const p=(await api('/api/projects')).find(x=>x.snap.id==xId);if(p&&!p.snap.running){
+    const f=p.snap.files.find(x=>x.endsWith('_combined_report.html'));$('#xMsg').replaceChildren(f?h('a',{href:'/api/file?id='+xId+'&name='+encodeURIComponent(f)+'&view=1',target:'_blank'},'Open the report ↗'):'Done (see the log).');break}}
+  $('#xGo').disabled=false;load(true)}
 async function closeSetup(){if(sES){sES.close();sES=null}$('#dSetup').close();await api('/api/config',{setup_done:'1'});chips()}
 
 function show(id){
@@ -1779,7 +2126,7 @@ function show(id){
     h('div',{class:'muted'},'Reports folder: '+p.dest),h('h3',{},'Sources'),drop,
     h('div',{class:'row'},sp,h('button',{class:'g',onclick:async()=>{await api('/api/source',{id,source:sp.value});await load(1);show(id)}},'Set sources'))),
   h('section',{class:'card'},h('h3',{},'Scan'),
-    h('div',{class:'row'},cb('semgrep'),cb('codeql'),cb('sonarqube'),cb('snyk',false),h('button',{id:'run',onclick:()=>run(id,false)},'▶ Run scan'),h('button',{id:'rep',class:'g',onclick:()=>run(id,true)},'Report only'),h('button',{id:'stop',class:'r',onclick:()=>api('/api/cancel',{id})},'Stop')),
+    h('div',{class:'row'},cb('semgrep'),cb('codeql'),cb('sonarqube'),cb('snyk',false),cb('bearer',false),h('button',{id:'run',onclick:()=>run(id,false)},'▶ Run scan'),h('button',{id:'rep',class:'g',onclick:()=>openExport(id)},'Export report…'),h('button',{id:'stop',class:'r',onclick:()=>api('/api/cancel',{id})},'Stop')),
     cmdPanel(id)),
   h('section',{class:'card'},h('div',{id:'steps',class:'row'}),h('div',{id:'files',class:'row'}),
     h('div',{class:'row'},h('h3',{},'Live log'),h('label',{style:'margin:0'},h('input',{type:'checkbox',checked:'',onchange:e=>follow=e.target.checked}),' follow'),h('button',{class:'g',onclick:()=>$('#log').replaceChildren()},'Clear')),
@@ -1837,10 +2184,10 @@ function cmdPanel(id){
   api('/api/cmds?id='+id).then(c=>{
     $('#det').textContent=c.detected?'Detected: '+c.detected+' - commands below are set from this (editing a command overrides it; changing the sources regenerates them).':'Add a source and the commands adapt to what is detected.';
     c.vars.forEach(v=>{const t='{'+v+'}';const ch=h('span',{class:'pill',draggable:'true',style:'cursor:grab'},t);ch.ondragstart=e=>e.dataTransfer.setData('text/plain',t);ch.onclick=()=>ins(t);chips.append(ch)});
-    ['semgrep','codeql','sonarqube','snyk'].forEach(k=>{const ta=h('textarea',{id:'t_'+k,rows:k=='codeql'?3:2,spellcheck:'false'});ta.value=c.cmds[k];ta.onfocus=()=>lastTa=ta;
+    ['semgrep','codeql','sonarqube','snyk','bearer'].forEach(k=>{const ta=h('textarea',{id:'t_'+k,rows:k=='codeql'?3:2,spellcheck:'false'});ta.value=c.cmds[k];ta.onfocus=()=>lastTa=ta;
       box.append(h('div',{class:'row',style:'margin-top:8px'},h('b',{},k),h('button',{class:'g',onclick:()=>{ta.value=c.defaults[k]}},'Reset to default')),ta)})});
   return d}
-async function run(id,ro){const all=['semgrep','codeql','sonarqube','snyk'];const steps=all.filter(k=>$('#c_'+k).checked);
+async function run(id,ro){const all=['semgrep','codeql','sonarqube','snyk','bearer'];const steps=all.filter(k=>$('#c_'+k).checked);
   if(steps.includes('snyk')&&!ro&&!confirm('Snyk Code uploads your source code to Snyk\'s cloud servers for analysis.\nDo not use it on client code you are not allowed to upload.\n\nRun Snyk anyway?'))return;
   const cmds={};all.forEach(k=>{const t=$('#t_'+k);if(t)cmds[k]=t.value});await api('/api/run',{id,steps,report_only:ro,cmds,snyk_ack:true})}
 async function upAll(id,files,box){for(const f of files)await up(id,f,box)}
