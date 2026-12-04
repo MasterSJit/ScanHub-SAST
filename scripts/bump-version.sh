@@ -17,7 +17,7 @@ import sys, time, re
 v = sys.argv[1]
 t = open("CHANGELOG.md", encoding="utf-8").read()
 entry = f"## [{v}] - {time.strftime('%Y-%m-%d')}\nTODO: one line about this version.\n### Changed\n- TODO\n### Deploy notes\nNone\n\n"
-i = t.index("## [")
+i = re.search(r"^## \[\d", t, re.M).start()
 open("CHANGELOG.md", "w", encoding="utf-8").write(t[:i] + entry + t[i:])
 PY
 echo "Version is now $NEW - edit the CHANGELOG entry."
