@@ -8,7 +8,7 @@ destination folder, then a comparison report (common vs unique findings).
 Run:  python scanhub.py        (opens http://127.0.0.1:8765)
       python scanhub.py --version
 """
-import base64, csv, html, json, os, re, shlex, shutil, signal, subprocess, sys, threading, time, uuid
+import base64, csv, hashlib, html, json, os, platform, re, shlex, shutil, signal, subprocess, sys, threading, time, uuid
 import urllib.parse, urllib.request, webbrowser, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -52,6 +52,8 @@ DEFAULT_CFG = {
     "semgrep": "", "codeql": "", "sonar_scanner": "", "jadx": "",
     "semgrep_configs": "p/security-audit,p/owasp-top-ten",
     "sonar_url": "http://localhost:9000", "sonar_token": "",
+    "sonar_mode": "",  # docker | direct | external ("" = not chosen yet)
+    "sonar_home": "~/sonarqube", "setup_done": "",
 }
 LOCK = threading.RLock()
 
@@ -88,6 +90,16 @@ def safe(s):
     return re.sub(r"[^\w.\- ]", "_", s or "").strip(" .") or "x"
 
 
+OSNAME = {"Darwin": "mac", "Windows": "windows"}.get(platform.system(), "linux")
+
+
+def EXTRA_BIN_DIRS():
+    h = Path.home()
+    if OSNAME == "windows":
+        return [Path(sys.executable).parent / "Scripts", h / "AppData/Roaming/Python/Scripts", h / "scoop/shims"]
+    return [Path("/opt/homebrew/bin"), Path("/usr/local/bin"), h / ".local/bin"]
+
+
 def find_tool(kind):
     key = {"semgrep": "semgrep", "codeql": "codeql", "sonar": "sonar_scanner", "jadx": "jadx"}[kind]
     p = (CFG.get(key) or "").strip()
@@ -99,6 +111,10 @@ def find_tool(kind):
         w = shutil.which(n)
         if w:
             return w
+    for d in EXTRA_BIN_DIRS():  # fresh installs are often not on this process's PATH yet
+        for n in names + [x + ".exe" for x in names]:
+            if (d / n).is_file():
+                return str(d / n)
     return None
 
 
@@ -529,6 +545,9 @@ def do_sonar(job, prj, ctx, out, work):
         raise Skip("sonar-scanner not found. Install it or set its path in Settings.")
     if not CFG["sonar_token"]:
         raise Skip("SonarQube token missing. Add it in Settings.")
+    if sonar_status() != "UP" and CFG.get("sonar_mode") in ("docker", "direct"):
+        job.log("SonarQube is not running - starting it first ...", "warn")
+        sonar_start(job)
     try:
         st = sonar_get("/api/system/status")
         job.log(f"SonarQube server status: {st.get('status')} (version {st.get('version')})")
@@ -820,6 +839,9 @@ def pipeline(pid, sel, report_only):
 
 
 def snapshot(pid):
+    if pid == "_setup":
+        j = get_job(pid)
+        return {"id": pid, "running": j.running, "steps": j.steps, "files": [], "sonar_link": ""}
     prj, job = PROJECTS[pid], get_job(pid)
     name = safe(prj["name"])
     dest = Path(prj["dest"])
@@ -828,6 +850,287 @@ def snapshot(pid):
     except Exception:
         fl = []
     return {"id": pid, "running": job.running, "steps": job.steps, "files": fl, "sonar_link": job.sonar_link}
+
+
+# ───────────────────────── first-run setup + SonarQube server ─────────────────────────
+SONAR_LIST = "https://binaries.sonarsource.com/s3api?prefix=Distribution/sonarqube/&delimiter=/"
+SONAR_DL = "https://binaries.sonarsource.com/Distribution/sonarqube/"
+LINKS = {"codeql": "https://github.com/github/codeql-action/releases (download the codeql bundle for your system, unpack it, add the codeql folder to PATH)",
+         "sonar-scanner": "https://docs.sonarsource.com/sonarqube-server/latest/analyzing-source-code/scanners/sonarscanner/ (unzip, add bin to PATH)",
+         "jadx": "https://github.com/skylot/jadx/releases (unzip, add bin to PATH)",
+         "docker": "https://www.docker.com/products/docker-desktop/ (install and start Docker Desktop)"}
+
+
+def sonar_dir():
+    return Path(os.path.expanduser(CFG.get("sonar_home") or "~/sonarqube"))
+
+
+def sonar_script(d=None):
+    d = d or sonar_dir()
+    if OSNAME == "windows":
+        return d / "bin" / "windows-x86-64" / "StartSonar.bat"
+    return d / "bin" / ("macosx-universal-64" if OSNAME == "mac" else "linux-x86-64") / "sonar.sh"
+
+
+def sonar_status():
+    """'UP', another SonarQube status, or None when nothing answers."""
+    try:
+        with urllib.request.urlopen(CFG["sonar_url"].rstrip("/") + "/api/system/status", timeout=3) as r:
+            return json.loads(r.read().decode()).get("status")
+    except Exception:
+        return None
+
+
+def java_major():
+    try:
+        out = subprocess.run(["java", "-version"], capture_output=True, text=True, timeout=10)
+        m = re.search(r'version "(\d+)(?:\.(\d+))?', out.stdout + out.stderr)
+        if m:
+            return int(m.group(2) or 0) if m.group(1) == "1" else int(m.group(1))
+    except Exception:
+        pass
+    return None
+
+
+def disk_info(path=None):
+    p = Path(path or Path.home())
+    while not p.exists() and p != p.parent:
+        p = p.parent
+    u = shutil.disk_usage(p)
+    return {"free_gb": round(u.free / 1e9, 1), "free_pct": round(100 * u.free / u.total, 1), "total_gb": round(u.total / 1e9)}
+
+
+def setup_info(mode=None):
+    mode = mode or CFG.get("sonar_mode") or ("docker" if shutil.which("docker") else "direct")
+    brew = shutil.which("brew") if OSNAME == "mac" else None
+    pip = [sys.executable, "-m", "pip", "install", "--user", "semgrep"]
+    steps = []
+
+    def add(sid, title, present, cmd=None, manual=None, internal=False):
+        steps.append({"id": sid, "title": title, "present": bool(present), "cmd": cmd, "internal": internal,
+                      "manual": manual or ("" if cmd or internal else LINKS.get(sid, ""))})
+
+    add("semgrep", "Semgrep", find_tool("semgrep"), pip if not (brew and OSNAME == "mac") else [brew, "install", "semgrep"])
+    cq = find_tool("codeql")
+    add("codeql", "CodeQL", cq, [brew, "install", "--cask", "codeql"] if brew else None,
+        None if brew else (LINKS["codeql"] if OSNAME != "mac" else "Install Homebrew from https://brew.sh, then reopen Setup"))
+    add("codeql-packs", "CodeQL query packs (needed once per language)", False, ["codeql pack download"] if cq else None,
+        None if cq else "Install CodeQL first")
+    add("sonar-scanner", "sonar-scanner", find_tool("sonar"), [brew, "install", "sonar-scanner"] if brew else None,
+        None if brew else (LINKS["sonar-scanner"] if OSNAME != "mac" else "Install Homebrew from https://brew.sh, then reopen Setup"))
+    add("jadx", "jadx (decompiler for APK / JAR / WAR)", find_tool("jadx"), [brew, "install", "jadx"] if brew else None,
+        None if brew else (LINKS["jadx"] if OSNAME != "mac" else "Install Homebrew from https://brew.sh, then reopen Setup"))
+    if mode == "docker":
+        add("docker", "Docker", shutil.which("docker"), None, LINKS["docker"])
+    if mode == "direct":
+        add("sonar-install", f"SonarQube Community Build (download about 1 GB into {sonar_dir()})", sonar_script().is_file(), internal=True)
+    if mode in ("docker", "direct"):
+        add("sonar-start", "Start the SonarQube server", sonar_status() == "UP", internal=True)
+    return {"os": OSNAME, "os_label": platform.platform(), "mode": mode, "java": java_major(), "docker": shutil.which("docker"),
+            "brew": brew, "disk": disk_info(), "sonar": {"status": sonar_status(), "url": CFG["sonar_url"], "dir": str(sonar_dir()),
+            "installed": sonar_script().is_file()}, "steps": steps}
+
+
+def sonar_latest():
+    with urllib.request.urlopen(SONAR_LIST, timeout=30) as r:
+        keys = re.findall(r"<Key>Distribution/sonarqube/sonarqube-(\d+(?:\.\d+){3})\.zip</Key>", r.read().decode())
+    if not keys:
+        raise Fail("Could not find a SonarQube download")
+    return max(keys, key=lambda k: tuple(int(x) for x in k.split(".")))
+
+
+def sonar_install(job):
+    d = sonar_dir()
+    if sonar_script(d).is_file():
+        job.log(f"SonarQube is already installed in {d}")
+        return
+    if d.exists() and any(d.iterdir()):
+        raise Fail(f"{d} exists but has no SonarQube start script. Move it away or change 'sonar_home'.")
+    di = disk_info(d.parent)
+    if di["free_gb"] < 4:
+        raise Fail(f"Only {di['free_gb']} GB free; the download and unpacking need about 4 GB. Free some space first.")
+    jm = java_major()
+    if not jm or jm < 17:
+        job.log(f"Java 17 or newer is needed to run SonarQube (found: {jm or 'none'}). Install it before starting the server.", "warn")
+    ver = sonar_latest()
+    url = f"{SONAR_DL}sonarqube-{ver}.zip"
+    tmp = d.parent / ".scanhub-sonar-dl"
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True)
+    zp = tmp / "sonarqube.zip"
+    job.log(f"Downloading SonarQube {ver} from binaries.sonarsource.com ...")
+    sha, last = hashlib.sha256(), -10
+    with urllib.request.urlopen(url, timeout=60) as r, open(zp, "wb") as fh:
+        total = int(r.headers.get("Content-Length") or 0)
+        got = 0
+        while True:
+            if job.cancel:
+                raise Fail("Cancelled")
+            b = r.read(1 << 20)
+            if not b:
+                break
+            fh.write(b)
+            sha.update(b)
+            got += len(b)
+            if total and got * 100 // total >= last + 10:
+                last = got * 100 // total
+                job.log(f"  downloaded {last}% ({got // 1048576} MB)")
+    with urllib.request.urlopen(url + ".sha256", timeout=30) as r:
+        want = r.read().decode().split()[0].lower()
+    if sha.hexdigest() != want:
+        raise Fail("Checksum of the download does not match. Nothing was installed; try again.")
+    job.log("Checksum OK. Unpacking ...")
+    with zipfile.ZipFile(zp) as z:
+        z.extractall(tmp / "x")
+        for i in z.infolist():
+            mode = (i.external_attr >> 16) & 0o777
+            if mode and not i.is_dir():
+                os.chmod(tmp / "x" / i.filename, mode)
+    top = next((tmp / "x").iterdir())
+    for s in top.glob("bin/*/*.sh"):
+        os.chmod(s, 0o755)
+    shutil.move(str(top), str(d))
+    shutil.rmtree(tmp, ignore_errors=True)
+    job.log(f"SonarQube {ver} installed in {d}")
+
+
+def relax_es_disk(job):
+    """SonarQube's search engine refuses to create its index when the disk is more than ~90% full.
+    On such a machine, switch its disk check off (stored in the local index, so it is a one-time change)."""
+    body = json.dumps({"persistent": {"cluster.routing.allocation.disk.threshold_enabled": False}}).encode()
+    t0 = time.time()
+    while time.time() - t0 < 120 and not job.cancel:
+        try:
+            req = urllib.request.Request("http://127.0.0.1:9001/_cluster/settings", data=body, method="PUT",
+                                         headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=3) as r:
+                if r.status == 200:
+                    job.log("Disk is more than 85% full: switched off the search engine's disk-space check so SonarQube can start "
+                            "(free some disk space when you can).", "warn")
+                    return
+        except Exception:
+            pass
+        time.sleep(1)
+
+
+def sonar_start(job, _retried=False):
+    if sonar_status() == "UP":
+        job.log("SonarQube is already running.")
+        return
+    mode = CFG.get("sonar_mode")
+    proc = None
+    if mode == "docker":
+        dk = shutil.which("docker")
+        if not dk:
+            raise Fail("Docker was not found. Start Docker Desktop, or choose 'direct install' in Setup.")
+        have = subprocess.run([dk, "ps", "-a", "--filter", "name=^sonarqube$", "--format", "{{.Names}}"],
+                              capture_output=True, text=True).stdout.strip()
+        cmd = [dk, "start", "sonarqube"] if have else [dk, "run", "-d", "--name", "sonarqube", "-p", "9000:9000", "sonarqube:community"]
+        if run_cmd(job, cmd) != 0:
+            raise Fail("Docker could not start SonarQube (is Docker Desktop running?)")
+    elif mode == "direct":
+        d, sc = sonar_dir(), sonar_script()
+        if not sc.is_file():
+            raise Fail("SonarQube is not installed yet. Open Setup and run 'SonarQube Community Build'.")
+        di = disk_info(d)
+        if di["free_gb"] < 2:
+            raise Fail(f"Only {di['free_gb']} GB of disk is free; SonarQube needs a little room to start. Free some space and try again.")
+        (d / "logs").mkdir(exist_ok=True)
+        lf = open(d / "logs" / "scanhub-start.log", "ab")
+        kw = dict(cwd=str(d), stdout=lf, stderr=subprocess.STDOUT)
+        if IS_WIN:
+            kw["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | getattr(subprocess, "DETACHED_PROCESS", 0)
+            cmd = [str(sc)]
+        else:
+            kw["start_new_session"] = True  # keeps running after ScanHub is closed
+            cmd = [str(sc), "console"]
+        job.log("$ " + " ".join(cmd), "cmd")
+        proc = subprocess.Popen(cmd, **kw)
+        if di["free_pct"] < 15:
+            threading.Thread(target=relax_es_disk, args=(job,), daemon=True).start()
+    else:
+        raise Fail("SonarQube mode is not set. Open Setup and choose Docker, direct install, or 'I run it myself'.")
+    job.log("Waiting for SonarQube to come up (first start takes 1-3 minutes) ...")
+    t0, lastlog = time.time(), 0
+    while time.time() - t0 < 360:
+        if job.cancel:
+            raise Fail("Cancelled")
+        st = sonar_status()
+        if st == "UP":
+            job.log(f"SonarQube is UP at {CFG['sonar_url']}")
+            return
+        if proc and proc.poll() is not None:
+            tail, broken = "", False
+            try:
+                tail = "\n".join((sonar_dir() / "logs" / "sonar.log").read_text("utf-8", "replace").splitlines()[-6:])
+                broken = "no_shard_available" in (sonar_dir() / "logs" / "web.log").read_text("utf-8", "replace")[-20000:]
+            except Exception:
+                pass
+            if broken and not _retried:  # search index left half-built by an earlier failed start; SonarQube rebuilds it from its database
+                aside = sonar_dir() / "data" / f"es-broken-{time.strftime('%H%M%S')}"
+                aside.mkdir(exist_ok=True)
+                for e in (sonar_dir() / "data").glob("es[0-9]*"):
+                    if e.is_dir():
+                        e.rename(aside / e.name)
+                job.log(f"Search index looked damaged; moved it to {aside.name} and starting again ...", "warn")
+                return sonar_start(job, True)
+            raise Fail(f"SonarQube stopped right after starting (exit {proc.returncode}). Last log lines:\n{tail}")
+        if time.time() - lastlog >= 15:
+            lastlog = time.time()
+            job.log(f"  still starting ({int(time.time() - t0)}s, status: {st or 'no answer yet'})")
+        time.sleep(3)
+    raise Fail("SonarQube did not become ready within 6 minutes. Check its logs folder.")
+
+
+def run_setup(steps, mode, packs):
+    job = get_job("_setup")
+    try:
+        job.cancel, job.running = False, True
+        job.steps = {s: "pending" for s in steps}
+        CFG["sonar_mode"] = mode
+        CFG["setup_done"] = "1"
+        jsave(CFG_FILE, CFG)
+        job.log(f"===== Setup ({OSNAME}, SonarQube mode: {mode}) =====")
+        plan = {s["id"]: s for s in setup_info(mode)["steps"]}
+        for sid in steps:
+            st = plan.get(sid)
+            if not st or job.cancel:
+                job.step(sid, "skipped")
+                continue
+            job.step(sid, "running")
+            job.log(f"---- {st['title']} ----", "step")
+            try:
+                if sid == "sonar-install":
+                    sonar_install(job)
+                elif sid == "sonar-start":
+                    sonar_start(job)
+                elif sid == "codeql-packs":
+                    cq = find_tool("codeql")
+                    if not cq:
+                        raise Skip("CodeQL is not installed yet.")
+                    for p in [x.strip() for x in packs.split(",") if x.strip()]:
+                        rc = run_cmd(job, [cq, "pack", "download", f"codeql/{p}-queries"])
+                        if rc:
+                            raise Fail(f"Could not download codeql/{p}-queries (exit {rc})")
+                elif st["cmd"]:
+                    rc = run_cmd(job, st["cmd"])
+                    if rc:
+                        raise Fail(f"Command exited with code {rc}")
+                else:
+                    raise Skip("Install this one yourself: " + (st["manual"] or "no automatic install on this system"))
+                job.step(sid, "done")
+            except Skip as e:
+                job.log(str(e), "warn")
+                job.step(sid, "skipped")
+            except Exception as e:
+                job.log(f"{type(e).__name__}: {e}" if not isinstance(e, Fail) else str(e), "err")
+                job.step(sid, "failed")
+        job.log("===== Setup finished =====")
+    except Exception as e:
+        job.log(f"Unexpected error: {e}", "err")
+    finally:
+        job.running = False
+        job.log("")
 
 
 # ───────────────────────── web server ─────────────────────────
@@ -881,13 +1184,16 @@ class H(BaseHTTPRequestHandler):
             c["sonar_token_set"] = bool(CFG["sonar_token"])
             c["found"] = {k: find_tool(k) for k in ("semgrep", "codeql", "sonar", "jadx")}
             c["build"] = version_line()
+            c["sonar_status"] = sonar_status()
             return self.send(c)
         if u.path == "/api/cmds" and q.get("id") in PROJECTS:
             prj = PROJECTS[q["id"]]
             d = default_cmds(prj)
             return self.send({"cmds": {k: get_tpl(prj, k) for k in d}, "defaults": d, "vars": PLACEHOLDERS,
                               "detected": detect_profile(get_sources(prj))["label"] if get_sources(prj) else ""})
-        if u.path == "/api/logs" and q.get("id") in PROJECTS:
+        if u.path == "/api/setup":
+            return self.send(setup_info(q.get("mode")))
+        if u.path == "/api/logs" and (q.get("id") in PROJECTS or q.get("id") == "_setup"):
             return self.sse(q["id"], int(q.get("from", 0) or 0))
         if u.path == "/api/file" and q.get("id") in PROJECTS:
             prj = PROJECTS[q["id"]]
@@ -952,6 +1258,39 @@ class H(BaseHTTPRequestHandler):
                 set_sources(PROJECTS[pid], split_paths(b.get("source", "")))
                 save_projects()
                 return self.send({"id": pid})
+            if u.path == "/api/setup/run":
+                sj = get_job("_setup")
+                if sj.running:
+                    return self.err("Setup is already running", 409)
+                mode = b.get("mode") if b.get("mode") in ("docker", "direct", "external") else "external"
+                sj.running = True
+                threading.Thread(target=run_setup, args=([str(s) for s in b.get("steps", [])], mode, str(b.get("packs") or "java")), daemon=True).start()
+                return self.send({"ok": True})
+            if u.path == "/api/sonar/start":
+                sj = get_job("_setup")
+                if sj.running:
+                    return self.err("Setup is busy", 409)
+                sj.running, sj.cancel = True, False
+                sj.steps = {"sonar-start": "running"}
+
+                def _go():
+                    try:
+                        sonar_start(sj)
+                        sj.step("sonar-start", "done")
+                    except Exception as e:
+                        sj.log(str(e), "err")
+                        sj.step("sonar-start", "failed")
+                    finally:
+                        sj.running = False
+                        sj.log("")
+                threading.Thread(target=_go, daemon=True).start()
+                return self.send({"ok": True})
+            if u.path == "/api/setup/cancel":
+                sj = get_job("_setup")
+                sj.cancel = True
+                if sj.proc:
+                    kill_tree(sj.proc)
+                return self.send({"ok": True})
             pid = b.get("id")
             if pid not in PROJECTS:
                 return self.err("unknown project", 404)
@@ -1036,12 +1375,13 @@ input[type=text],input[type=password]{width:100%;padding:7px;background:#0b0f14;
 .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.pill{padding:3px 10px;border-radius:10px;background:#2a313a;font-size:12px}
 .pill.running{background:#b7791f;animation:p 1s infinite}.pill.done{background:#1f6f43}.pill.failed{background:#a33}.pill.skipped{background:#5a6572}@keyframes p{50%{opacity:.5}}
 #log{flex:1;min-height:260px;background:#0b0f14;border:1px solid #2a313a;border-radius:8px;padding:8px;overflow:auto;font:12px ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-all}
+.srow{display:flex;gap:8px;align-items:flex-start;margin:6px 0;color:#d7dde4}.srow small{display:block;color:#8b98a5;font:11px ui-monospace,Menlo,Consolas,monospace}.ok{color:#3fb950}.bad{color:#ff7b72}
 .l-err{color:#ff7b72}.l-warn{color:#e3b341}.l-step{color:#58a6ff;font-weight:bold}.l-cmd{color:#7ee787}
 textarea{width:100%;padding:7px;background:#0b0f14;border:1px solid #2a313a;color:#7ee787;border-radius:6px;font:12px ui-monospace,Menlo,Consolas,monospace}
 a{color:#58a6ff}dialog{background:#161b22;color:inherit;border:1px solid #2a313a;border-radius:10px;width:min(480px,92vw)}dialog::backdrop{background:#0008}
 label{display:block;margin:10px 0 4px;color:#8b98a5;font-size:12px}.muted{color:#8b98a5}
 </style></head><body>
-<header><h1>ScanHub</h1><span id=chips class=row></span><span class=sp></span><span class=muted id=ver title="About this build">v__VERSION__</span><button class=g onclick="openSettings()">Settings</button></header>
+<header><h1>ScanHub</h1><span id=chips class=row></span><span class=sp></span><span class=muted id=ver title="About this build">v__VERSION__</span><button class=g onclick="openSetup()">Setup</button><button class=g onclick="openSettings()">Settings</button></header>
 <div class=wrap><aside><button style="width:100%" onclick="openNew()">+ New project</button><div id=list></div></aside>
 <main id=main><p class=muted>Create a project to begin.</p></main></div>
 
@@ -1052,6 +1392,11 @@ label{display:block;margin:10px 0 4px;color:#8b98a5;font-size:12px}.muted{color:
 <div id=nDrop style="border:2px dashed #3a4450;border-radius:8px;padding:14px;text-align:center;cursor:pointer" class=muted>Drop file here or click</div>
 <input type=file id=nFile hidden multiple><textarea id=nPath rows=2 placeholder="or paths, one per line: /path/to/app.war" style="margin-top:8px;color:#d7dde4"></textarea>
 <div class=row style="margin-top:14px;justify-content:flex-end"><button class=g onclick="dNew.close()">Cancel</button><button onclick="createProject()">Create</button></div></form></dialog>
+
+<dialog id=dSetup style="width:min(780px,95vw)"><form method=dialog onsubmit="return false"><b>Setup - install the tools and start SonarQube</b>
+<div id=setupBody class=muted style="margin-top:8px">Loading ...</div>
+<div class=row style="margin-top:12px"><button id=sRun onclick="runSetup()">Run selected</button><button id=sStart class=g onclick="startSonar()">Start SonarQube now</button><button id=sStop class=r onclick="api('/api/setup/cancel',{})">Stop</button><span class=sp style="flex:1"></span><button class=g onclick="closeSetup()">Close</button></div>
+<div id=slog style="margin-top:10px;height:200px;background:#0b0f14;border:1px solid #2a313a;border-radius:8px;padding:8px;overflow:auto;font:12px ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-all"></div></form></dialog>
 
 <dialog id=dSet><form method=dialog onsubmit="return false"><b>Settings</b>
 <label>Semgrep path (blank = auto)</label><input type=text id=sSem><label>CodeQL path</label><input type=text id=sCq>
@@ -1070,7 +1415,42 @@ const STEPS=['prepare','semgrep','codeql','sonarqube','report'];
 
 async function load(keep){P=await api('/api/projects');renderList();if(cur&&!P.find(p=>p.snap.id==cur))cur=null;if(!keep)show(cur||(P[0]&&P[0].snap.id))}
 function renderList(){const l=$('#list');l.replaceChildren(...P.map(p=>h('div',{class:'proj'+(p.snap.id==cur?' on':''),onclick:()=>show(p.snap.id)},p.name,h('small',{},p.snap.running?'running...':(p.last?'last: '+p.last.time:'not run yet')))))}
-async function chips(){const c=await api('/api/config');$('#chips').replaceChildren(...Object.entries(c.found).map(([k,v])=>h('span',{class:'chip'+(v?'':' no'),title:v||'not found'},k+(v?' ✓':' ✗'))));$('#ver').title=c.build;return c}
+async function chips(){const c=await api('/api/config');const up=c.sonar_status==='UP';
+  $('#chips').replaceChildren(...Object.entries(c.found).map(([k,v])=>h('span',{class:'chip'+(v?'':' no'),title:v||'not found'},k+(v?' ✓':' ✗'))),
+    h('span',{class:'chip'+(up?'':' no'),style:'cursor:pointer',title:up?'SonarQube server is running':'SonarQube is not running - click to start it or open Setup',onclick:()=>sqClick(c)},'sonarqube server '+(up?'✓':'✗')));
+  $('#ver').title=c.build;return c}
+async function sqClick(c){if(c.sonar_status==='UP')return;await openSetup();if(c.sonar_mode==='docker'||c.sonar_mode==='direct')await startSonar()}
+let sMode=null,sES=null,sN=0,sIds=[];
+async function openSetup(mode){
+  const s=await api('/api/setup'+(mode?'?mode='+mode:''));sMode=s.mode;sIds=[];
+  const B=$('#setupBody');
+  const radio=(v,l)=>{const a={type:'radio',name:'smode',value:v};if(s.mode==v)a.checked='';const i=h('input',a);i.onchange=()=>openSetup(v);return h('label',{style:'display:block;margin:3px 0;color:#d7dde4;font-size:13px'},i,' '+l)};
+  const low=s.disk.free_pct<15&&s.mode!=='external';
+  B.replaceChildren(
+    h('div',{},'This computer: '+s.os_label+'  |  Java: '+(s.java||'not found')+'  |  Docker: '+(s.docker?'found':'not found')+'  |  free disk: '+s.disk.free_gb+' GB ('+s.disk.free_pct+'%)'),
+    ...(low?[h('div',{class:'bad',style:'margin-top:4px'},'Disk is more than 85% full. SonarQube\'s search engine would normally refuse to start; ScanHub switches its disk check off so it can, but free some space when you can.')]:[]),
+    h('div',{style:'margin-top:10px;color:#d7dde4'},'How should SonarQube run? (the scanners are installed directly in every case)'),
+    radio('docker','Docker  - one container, easy to remove'+(s.docker?'':'  (Docker not found: install it first)')),
+    radio('direct','Direct install - download SonarQube (about 1 GB) and run it on this computer, needs Java 17+'),
+    radio('external','I run it myself / it is on another server - ScanHub will not start it (set the URL in Settings)'),
+    h('div',{style:'margin-top:10px;color:#d7dde4'},'Steps (tick what you want ScanHub to do):'),
+    ...s.steps.map(x=>{const can=!!(x.cmd||x.internal);const a={type:'checkbox',id:'st_'+x.id};if(!x.present&&can)a.checked='';if(!can)a.disabled='';const cb=h('input',a);sIds.push(x.id);
+      return h('div',{class:'srow'},cb,h('div',{},h('span',{},x.title+'  '),h('span',{class:x.present?'ok':'bad'},x.present?'✓ ready':(x.id==='codeql-packs'?'':'✗ missing')),h('span',{id:'ss_'+x.id,class:'muted'}),
+        ...(x.id==='codeql-packs'&&x.cmd?[h('div',{},h('small',{},'packs, comma separated:'),h('input',{type:'text',id:'packs',value:'java',style:'width:260px;margin-top:3px'}))]:[]),
+        ...(x.cmd&&x.id!=='codeql-packs'?[h('small',{},'$ '+x.cmd.join(' '))]:[]),...(x.internal?[h('small',{},x.id==='sonar-install'?'downloads from binaries.sonarsource.com, checks the checksum, unpacks':(s.mode==='docker'?'docker start / docker run sonarqube:community':'runs the SonarQube start script in the background'))]:[]),
+        ...(!can&&!x.present?[h('small',{style:'color:#e3b341'},'install yourself: '+x.manual)]:[])))}));
+  if(!$('#dSetup').open)$('#dSetup').showModal();
+  $('#sStart').style.display=s.mode==='external'?'none':'';
+  connectSetup()}
+function connectSetup(){
+  if(sES)sES.close();sN=0;$('#slog').replaceChildren();sES=new EventSource('/api/logs?id=_setup&from=0');
+  sES.addEventListener('log',e=>{const L=$('#slog');JSON.parse(e.data).forEach(([lv,t])=>{if(t==='')return;const d=h('div',{class:'l-'+lv});d.textContent=t;L.append(d)});L.scrollTop=L.scrollHeight});
+  sES.addEventListener('status',e=>{const s=JSON.parse(e.data);sIds.forEach(i=>{const el=$('#ss_'+i);if(el)el.textContent=s.steps[i]?'  ['+s.steps[i]+']':''});$('#sRun').disabled=s.running;$('#sStop').disabled=!s.running;$('#sStart').disabled=s.running;if(!s.running)chips()});
+  sES.onerror=()=>{sES.close()}}
+async function runSetup(){const steps=sIds.filter(i=>{const e=$('#st_'+i);return e&&e.checked&&!e.disabled});if(!steps.length){alert('Tick at least one step');return}
+  await api('/api/setup/run',{steps,mode:sMode,packs:($('#packs')||{}).value||'java'})}
+async function startSonar(){if(sMode&&sMode!=='external'){await api('/api/config',{sonar_mode:sMode})}await api('/api/sonar/start',{})}
+async function closeSetup(){if(sES){sES.close();sES=null}$('#dSetup').close();await api('/api/config',{setup_done:'1'});chips()}
 
 function show(id){
   cur=id;renderList();if(es){es.close();es=null}
@@ -1134,7 +1514,7 @@ async function createProject(){const d=await api('/api/project',{name:$('#nName'
 
 async function openSettings(){const c=await chips();sSem.value=c.semgrep;sCq.value=c.codeql;sSc.value=c.sonar_scanner;sJx.value=c.jadx;sCfg.value=c.semgrep_configs;sUrl.value=c.sonar_url;sTok.value='';tokSet.textContent=c.sonar_token_set?'(saved)':'(not set)';sBuild.textContent=c.build;dSet.showModal()}
 async function saveSettings(){await api('/api/config',{semgrep:sSem.value,codeql:sCq.value,sonar_scanner:sSc.value,jadx:sJx.value,semgrep_configs:sCfg.value,sonar_url:sUrl.value,sonar_token:sTok.value});dSet.close();chips()}
-chips();load();setInterval(()=>load(1),5000);
+chips().then(c=>{if(!c.setup_done)openSetup()});load();setInterval(()=>load(1),5000);setInterval(chips,15000);
 </script></body></html>"""
 
 
