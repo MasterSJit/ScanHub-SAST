@@ -82,3 +82,18 @@ class SetupTests(unittest.TestCase):
         sh.CFG["sonar_url"] = "http://127.0.0.1:1"
         with self.assertRaises(sh.Fail):
             sh.sonar_start(sh.Job())
+
+
+class SnykTests(unittest.TestCase):
+    def test_snyk_command_and_parse(self):
+        self.assertIn("{snyk} code test", sh.default_cmds({"sources": [], "name": "x"})["snyk"])
+        d = Path(tempfile.mkdtemp())
+        f = d / "s.sarif"
+        f.write_text('{"runs":[{"tool":{"driver":{"rules":[]}},"results":[{"ruleId":"r","level":"error","message":{"text":"m"},'
+                     '"locations":[{"physicalLocation":{"artifactLocation":{"uri":"a/B.java"},"region":{"startLine":3}}}]}]}]}')
+        r = sh.parse_sarif(f, str(d), "Snyk")
+        self.assertEqual((r[0]["tool"], r[0]["line"], r[0]["sev"]), ("Snyk", 3, "High"))
+
+    def test_snyk_is_optional_in_setup(self):
+        s = [x for x in sh.setup_info("external")["steps"] if x["id"] == "snyk"][0]
+        self.assertTrue(s["optional"])
