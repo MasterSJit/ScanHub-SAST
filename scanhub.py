@@ -102,6 +102,96 @@ def find_tool(kind):
     return None
 
 
+# ───────────────────────── sources + project detection ─────────────────────────
+def get_sources(prj):
+    """A project can hold several inputs (WAR, APK, folder ...). 'source' is kept for older project files."""
+    if not prj:
+        return []
+    s = prj.get("sources")
+    if s is None:
+        s = [prj["source"]] if prj.get("source") else []
+    return [x for x in s if x]
+
+
+def set_sources(prj, lst):
+    out = []
+    for x in lst:
+        x = os.path.expanduser(str(x).strip())
+        if x and x not in out:
+            out.append(x)
+    prj["sources"], prj["source"] = out, (out[0] if out else "")
+    prj.pop("cmds", None)  # new input => commands are re-generated from what is detected
+
+
+def src_label(prj):
+    return ", ".join(Path(s).name for s in get_sources(prj)) or "-"
+
+
+def split_paths(text):
+    return [x.strip().strip('"') for x in re.split(r"[\r\n]+", text or "") if x.strip()]
+
+
+EXTRA_LANGS = {"php": (".php", ".phtml")}  # languages Semgrep knows but CodeQL does not
+SEMGREP_PACKS = {"java-kotlin": ["p/java", "p/kotlin"], "javascript-typescript": ["p/javascript"], "python": ["p/python"],
+                 "csharp": ["p/csharp"], "go": ["p/golang"], "cpp": ["p/c"], "ruby": ["p/ruby"], "swift": ["p/swift"],
+                 "php": ["p/php"]}
+VENDOR_EXCLUDES = ["*.min.js", "node_modules", "jquery*", "fusioncharts*", "highcharts*", "bootstrap*", "tinymce*", "ext-all*"]
+MARKERS = {"androidmanifest.xml": "Android", "pom.xml": "Maven", "build.gradle": "Gradle", "package.json": "Node",
+           "composer.json": "PHP/Composer", "requirements.txt": "Python", "go.mod": "Go", "gemfile": "Ruby"}
+
+
+def names_of(src, cap=30000):
+    """File names inside a folder or archive without extracting it."""
+    p = Path(src)
+    try:
+        if p.is_dir():
+            out = []
+            for root, dirs, files in os.walk(p):
+                dirs[:] = [d for d in dirs if d not in ("node_modules", ".git")]
+                out += [os.path.join(root, f) for f in files]
+                if len(out) > cap:
+                    break
+            return out
+        if p.is_file() and zipfile.is_zipfile(p):
+            with zipfile.ZipFile(p) as z:
+                return z.namelist()
+    except Exception:
+        pass
+    return []
+
+
+def detect_profile(sources):
+    cnt, kinds = {}, set()
+    for s in sources:
+        suf = Path(s).suffix.lower()
+        if suf in (".war", ".ear"):
+            kinds.add("Java web app (" + suf[1:].upper() + ")")
+        elif suf == ".apk":
+            kinds.add("Android app")
+        elif suf in (".jar", ".aar"):
+            kinds.add("Java library")
+        for n in names_of(s):
+            low = n.lower().replace("\\", "/")
+            base, e = low.rsplit("/", 1)[-1], os.path.splitext(low)[1]
+            if e in (".class", ".dex"):
+                cnt["java-kotlin"] = cnt.get("java-kotlin", 0) + 1
+            if e == ".jsp":
+                kinds.add("JSP")
+            if base in MARKERS:
+                kinds.add(MARKERS[base])
+            if base.endswith(".csproj"):
+                kinds.add(".NET")
+            for k, exts in {**LANGS, **EXTRA_LANGS}.items():
+                if e in exts:
+                    cnt[k] = cnt.get(k, 0) + 1
+    java = cnt.get("java-kotlin", 0) > 0
+    cq = {k: v for k, v in cnt.items() if k in PACKS}
+    primary = "java-kotlin" if java else (max(cq, key=cq.get) if cq else None)
+    langs = dict(cnt)
+    label = ", ".join(sorted(kinds) + [f"{k} ({v})" for k, v in sorted(langs.items(), key=lambda x: -x[1])]) or "nothing recognised"
+    return {"langs": langs, "primary": primary, "java": java, "kinds": sorted(kinds), "label": label}
+
+
 # ───────────────────────── job / live log ─────────────────────────
 class Skip(Exception):
     pass
@@ -187,9 +277,21 @@ def run_cmd(job, cmd, cwd=None):
     except Exception as e:
         raise Fail(f"Cannot start {cmd[0]}: {e}")
     job.proc = p
+    state = {"last": time.time(), "done": False}
+
+    def beat():  # tools like Semgrep print nothing while they work; show that we are alive
+        t0 = time.time()
+        while not state["done"]:
+            time.sleep(5)
+            if not state["done"] and time.time() - state["last"] >= 30:
+                job.log(f"... still running ({int(time.time() - t0)}s), no output yet", "warn")
+                state["last"] = time.time()
+    threading.Thread(target=beat, daemon=True).start()
     for line in p.stdout:
+        state["last"] = time.time()
         job.log(line.rstrip(), "out")
     p.wait()
+    state["done"] = True
     job.proc = None
     if job.cancel:
         raise Fail("Cancelled")
@@ -203,31 +305,56 @@ BIN_PAT = ("*.class", "*.jar", "*.dex", "*.so", "*.png", "*.jpg", "*.jpeg", "*.g
 
 
 def prepare(job, prj, work):
-    src = Path(prj["source"])
-    if not src.exists():
-        raise Fail(f"Source not found: {src}")
+    srcs = [Path(s) for s in get_sources(prj)]
+    if not srcs:
+        raise Fail("No source set. Add a file or folder first.")
+    for s in srcs:
+        if not s.exists():
+            raise Fail(f"Source not found: {s}")
     ctx = {"scan": None, "bin": None, "libs": [], "java_input": False}
-    if src.is_dir():
-        job.log(f"Source is a folder, scanning in place: {src}")
-        ctx.update(scan=src, bin=src)
+    if len(srcs) == 1 and srcs[0].is_dir():
+        job.log(f"Source is a folder, scanning in place: {srcs[0]}")
+        ctx.update(scan=srcs[0], bin=srcs[0])
         return ctx
+    root, multi, bins, used = work / "src", len(srcs) > 1, [], set()
+    shutil.rmtree(root, ignore_errors=True)
+    shutil.rmtree(work / "extracted", ignore_errors=True)
+    for i, s in enumerate(srcs, 1):
+        stem = safe(s.stem if s.is_file() else s.name)
+        while stem in used:
+            stem += "_"
+        used.add(stem)
+        if multi:
+            job.log(f"[{i}/{len(srcs)}] {s.name}  ->  {stem}/")
+        prepare_one(job, s, work / "extracted" / stem, root / stem if multi else root, work, stem, ctx, bins)
+    ctx["scan"] = root
+    ctx["bin"] = ",".join(bins) or str(root)
+    n = sum(1 for _ in root.rglob("*") if _.is_file())
+    job.log(f"Ready to scan: {n} files in {root}")
+    return ctx
+
+
+def prepare_one(job, src, ext, scan, work, stem, ctx, bins):
+    if src.is_dir():
+        job.log(f"Copying folder {src.name} ...")
+        shutil.copytree(src, scan, ignore=shutil.ignore_patterns(".git", "node_modules"))
+        bins.append(str(scan))
+        return
     suf = src.suffix.lower()
     if suf not in ARCH:
-        raise Fail(f"Unsupported file type '{suf}'. Use WAR, JAR, EAR, APK, ZIP or a folder.")
-    ext, scan = work / "extracted", work / "src"
-    for d in (ext, scan):
-        shutil.rmtree(d, ignore_errors=True)
+        raise Fail(f"Unsupported file type '{suf}' ({src.name}). Use WAR, JAR, EAR, APK, ZIP or a folder.")
     ext.mkdir(parents=True)
     job.log(f"Extracting {src.name} ...")
     try:
         with zipfile.ZipFile(src) as z:
             z.extractall(ext)
     except zipfile.BadZipFile:
-        raise Fail("File is not a valid archive")
+        raise Fail(f"{src.name} is not a valid archive")
     if suf == ".zip":
         job.log("ZIP treated as source code")
-        ctx.update(scan=ext, bin=ext)
-        return ctx
+        shutil.copytree(ext, scan)
+        bins.append(str(scan))
+        return
     ctx["java_input"] = True
     shutil.copytree(ext, scan, ignore=shutil.ignore_patterns(*BIN_PAT))
     special = [ext / p for p in ("WEB-INF/classes", "BOOT-INF/classes") if (ext / p).is_dir()]
@@ -237,17 +364,17 @@ def prepare(job, prj, work):
     jin = None
     if suf == ".apk" or (suf in (".jar", ".aar") and not special):
         jin = src
-        ctx["bin"] = scan if suf == ".apk" else ext
+        bins.append(str(scan if suf == ".apk" else ext))
     elif special:
-        jin = work / "classes.jar"
+        jin = work / f"classes_{stem}.jar"
         with zipfile.ZipFile(jin, "w", zipfile.ZIP_DEFLATED) as z:
             for d in special:
                 for f in d.rglob("*.class"):
                     z.write(f, f.relative_to(d))
-        ctx["bin"] = special[0]
+        bins.append(str(special[0]))
     else:
-        ctx["bin"] = ext
-        job.log("No compiled classes found; only text files (JSP, XML, JS ...) will be scanned", "warn")
+        bins.append(str(ext))
+        job.log(f"{src.name}: no compiled classes found; only text files (JSP, XML, JS ...) will be scanned", "warn")
     if jin:
         jx = find_tool("jadx")
         if not jx:
@@ -259,13 +386,9 @@ def prepare(job, prj, work):
             cmd = [jx, "-d", str(out)] + ([] if suf == ".apk" else ["--no-res"]) + [str(jin)]
             rc = run_cmd(job, cmd, cwd=str(work))
             if not out.exists() or not any(out.rglob("*.*")):
-                raise Fail("jadx produced no output")
+                raise Fail(f"jadx produced no output for {src.name}")
             if rc:
                 job.log("jadx reported errors on some classes (this is normal)", "warn")
-    n = sum(1 for _ in scan.rglob("*") if _.is_file())
-    job.log(f"Ready to scan: {n} files in {scan}")
-    ctx["scan"] = scan
-    return ctx
 
 
 # ───────────────────────── editable command templates ─────────────────────────
@@ -273,20 +396,37 @@ PLACEHOLDERS = ["semgrep", "codeql", "sonar", "scan", "out", "work", "db", "lang
                 "key", "name", "url", "token", "wd", "bin", "libs"]
 
 
-def default_cmds():
-    packs = " ".join(f"--config {c.strip()}" for c in CFG["semgrep_configs"].split(",") if c.strip())
+def default_cmds(prj=None):
+    """Commands shown in the box. With a project, they are adapted to what is detected in its inputs."""
+    prof = detect_profile(get_sources(prj)) if prj and get_sources(prj) else None
+    cfgs = [c.strip() for c in CFG["semgrep_configs"].split(",") if c.strip()]
+    if prof:
+        for lang in prof["langs"]:
+            cfgs += [x for x in SEMGREP_PACKS.get(lang, []) if x not in cfgs]
+    packs = " ".join(f"--config {c}" for c in cfgs)
+    excl = " ".join(f"--exclude {x}" for x in (VENDOR_EXCLUDES if prof else VENDOR_EXCLUDES[:2]))
+    lang = prof["primary"] if prof else None
+    cq_lang, cq_suite, cq_mode = "{lang}", "{suite}", " {buildmode}"
+    if lang:
+        pack = PACKS[lang]
+        cq_lang, cq_suite = lang, f"codeql/{pack}-queries:codeql-suites/{pack}-security-extended.qls"
+        cq_mode = " --build-mode=none" if lang in ("java-kotlin", "csharp") else ""
+    sonar = ("{sonar} -Dsonar.projectKey={key} -Dsonar.projectName={name} -Dsonar.sources={scan} "
+             "-Dsonar.host.url={url} -Dsonar.token={token} -Dsonar.working.directory={wd} -Dsonar.sourceEncoding=UTF-8")
+    if not prof or prof["java"]:
+        sonar += " -Dsonar.java.binaries={bin} {libs}"
     return {
-        "semgrep": "{semgrep} scan --metrics off --disable-version-check " + packs + " --json -o {out} .",
-        "codeql": ("{codeql} database create {db} --language={lang} --source-root {scan} --overwrite {buildmode}\n"
-                   "{codeql} database analyze {db} {suite} --format=sarif-latest --output {out} --threads=0"),
-        "sonarqube": ("{sonar} -Dsonar.projectKey={key} -Dsonar.projectName={name} -Dsonar.sources={scan} "
-                      "-Dsonar.host.url={url} -Dsonar.token={token} -Dsonar.working.directory={wd} "
-                      "-Dsonar.java.binaries={bin} -Dsonar.sourceEncoding=UTF-8 {libs}"),
+        # --timeout/--max-target-bytes/--exclude stop huge libraries (jquery, fusioncharts, giant decompiled files) from stalling the scan
+        "semgrep": ("{semgrep} scan --metrics off --disable-version-check " + packs +
+                    " --timeout 20 --timeout-threshold 3 --max-target-bytes 1000000 " + excl + " --json -o {out} ."),
+        "codeql": (f"{{codeql}} database create {{db}} --language={cq_lang} --source-root {{scan}} --overwrite{cq_mode}\n"
+                   f"{{codeql}} database analyze {{db}} {cq_suite} --format=sarif-latest --output {{out}} --threads=0"),
+        "sonarqube": sonar,
     }
 
 
 def get_tpl(prj, k):
-    return ((prj.get("cmds") or {}).get(k) or default_cmds()[k]).strip()
+    return ((prj.get("cmds") or {}).get(k) or default_cmds(prj)[k]).strip()
 
 
 def build_args(line, v):
@@ -350,12 +490,16 @@ def do_codeql(job, prj, ctx, out, work):
     lang = detect_lang(ctx["scan"], ctx["java_input"])
     if "{lang}" in tpl or "{suite}" in tpl:
         if not lang:
-            raise Skip("CodeQL: no supported source language found. Type the language in the command to force it.")
+            raise Skip("CodeQL: no supported source language found (CodeQL has no PHP support; Semgrep and SonarQube cover it). "
+                       "Type the language in the command to force it.")
         job.log(f"CodeQL language: {lang}")
     pack = PACKS.get(lang, "java")
-    if "{suite}" in tpl and exe:
+    m = re.search(r"codeql/([\w-]+)-queries", tpl)
+    if m:
+        pack = m.group(1)  # concrete command (auto-generated or hand-edited): check the pack it names
+    if ("{suite}" in tpl or m) and exe:
         try:
-            have = subprocess.run([exe, "resolve", "qlpacks"], capture_output=True, text=True, timeout=120).stdout
+            have = subprocess.run([exe, "resolve", "packs"], capture_output=True, text=True, timeout=120).stdout
         except Exception:
             have = None  # cannot check; let CodeQL itself report any problem
         if have is not None and f"codeql/{pack}-queries" not in have:
@@ -596,7 +740,7 @@ table{{border-collapse:collapse;width:100%;margin-top:8px}}th,td{{border:1px sol
 th{{background:#f6f8fa}}.b{{padding:1px 8px;border-radius:10px;color:#fff;font-size:12px}}.Critical{{background:#8250df}}.High{{background:#cf222e}}
 .Medium{{background:#bf8700}}.Low{{background:#0969da}}.Info{{background:#6e7781}}input{{padding:6px;width:300px;margin:8px 0}}small{{color:#57606a}}</style>
 <h1>{E(prj['name'])} - combined scan report</h1>
-<small>Input: {E(Path(prj['source']).name)} &middot; Generated {time.strftime('%Y-%m-%d %H:%M')} by ScanHub {E(VERSION)} &middot; Same file and lines within {LINE_TOL} of each other (and matching CWE when both tools give one) = same finding.</small>
+<small>Input: {E(src_label(prj))} &middot; Generated {time.strftime('%Y-%m-%d %H:%M')} by ScanHub {E(VERSION)} &middot; Same file and lines within {LINE_TOL} of each other (and matching CWE when both tools give one) = same finding.</small>
 <div class=cards>{cards}</div>
 <input id=q placeholder="Filter tables..." oninput="f()">
 <h2>Common findings (reported by 2 or more tools)</h2>
@@ -623,7 +767,8 @@ def pipeline(pid, sel, report_only):
         job.running = True
         wanted = ["report"] if report_only else ["prepare"] + [s for s in ("semgrep", "codeql", "sonarqube") if s in sel] + ["report"]
         job.steps = {s: "pending" for s in wanted}
-        job.log(f"===== Scan started: {prj['name']} ({Path(prj['source']).name}) - ScanHub {VERSION} =====")
+        job.log(f"===== Scan started: {prj['name']} ({src_label(prj)}) - ScanHub {VERSION} =====")
+        job.log("Detected: " + detect_profile(get_sources(prj))["label"])
         ctx = {"scan": work / "src"}
 
         def attempt(step, fn):
@@ -738,8 +883,10 @@ class H(BaseHTTPRequestHandler):
             c["build"] = version_line()
             return self.send(c)
         if u.path == "/api/cmds" and q.get("id") in PROJECTS:
-            d = default_cmds()
-            return self.send({"cmds": {k: get_tpl(PROJECTS[q["id"]], k) for k in d}, "defaults": d, "vars": PLACEHOLDERS})
+            prj = PROJECTS[q["id"]]
+            d = default_cmds(prj)
+            return self.send({"cmds": {k: get_tpl(prj, k) for k in d}, "defaults": d, "vars": PLACEHOLDERS,
+                              "detected": detect_profile(get_sources(prj))["label"] if get_sources(prj) else ""})
         if u.path == "/api/logs" and q.get("id") in PROJECTS:
             return self.sse(q["id"], int(q.get("from", 0) or 0))
         if u.path == "/api/file" and q.get("id") in PROJECTS:
@@ -801,7 +948,8 @@ class H(BaseHTTPRequestHandler):
                 dest.mkdir(parents=True, exist_ok=True)
                 pid = uuid.uuid4().hex[:8]
                 with LOCK:
-                    PROJECTS[pid] = {"name": b["name"].strip()[:60], "dest": str(dest), "source": os.path.expanduser(b.get("source", "")), "created": time.strftime("%Y-%m-%d %H:%M")}
+                    PROJECTS[pid] = {"name": b["name"].strip()[:60], "dest": str(dest), "sources": [], "source": "", "created": time.strftime("%Y-%m-%d %H:%M")}
+                set_sources(PROJECTS[pid], split_paths(b.get("source", "")))
                 save_projects()
                 return self.send({"id": pid})
             pid = b.get("id")
@@ -811,16 +959,18 @@ class H(BaseHTTPRequestHandler):
             if u.path == "/api/source":
                 if job.running:
                     return self.err("Scan is running", 409)
-                prj["source"] = os.path.expanduser(b.get("source", "").strip())
+                new = b["sources"] if isinstance(b.get("sources"), list) else split_paths(b.get("source", ""))
+                set_sources(prj, new)
                 save_projects()
                 return self.send({"ok": True})
             if u.path == "/api/run":
                 if job.running:
                     return self.err("Already running", 409)
-                if not prj.get("source") or not Path(prj["source"]).exists():
-                    return self.err("Add a source file or folder first")
+                srcs = get_sources(prj)
+                if not srcs or not all(Path(s).exists() for s in srcs):
+                    return self.err("Add at least one source file or folder first (all listed paths must exist)")
                 if isinstance(b.get("cmds"), dict):
-                    d = default_cmds()
+                    d = default_cmds(prj)
                     prj["cmds"] = {k: v.strip() for k, v in b["cmds"].items() if k in d and v.strip() and v.strip() != d[k].strip()}
                     save_projects()
                 job.running = True
@@ -861,7 +1011,7 @@ class H(BaseHTTPRequestHandler):
                     break
                 fh.write(chunk)
                 left -= len(chunk)
-        prj["source"] = str(d / fn)
+        set_sources(prj, get_sources(prj) + [str(d / fn)])  # add to the list: several files can be scanned together
         save_projects()
         self.send({"ok": True, "source": prj["source"]})
 
@@ -898,9 +1048,9 @@ label{display:block;margin:10px 0 4px;color:#8b98a5;font-size:12px}.muted{color:
 <dialog id=dNew><form method=dialog onsubmit="return false"><b>New project</b>
 <label>Project name</label><input type=text id=nName>
 <label>Destination folder for reports (blank = ~/ScanHub/name)</label><input type=text id=nDest>
-<label>Source: drop a WAR / JAR / EAR / APK / ZIP, or type a file/folder path</label>
+<label>Sources: drop one or more WAR / JAR / EAR / APK / ZIP files, or type file/folder paths</label>
 <div id=nDrop style="border:2px dashed #3a4450;border-radius:8px;padding:14px;text-align:center;cursor:pointer" class=muted>Drop file here or click</div>
-<input type=file id=nFile hidden><input type=text id=nPath placeholder="/path/to/app.war or folder" style="margin-top:8px">
+<input type=file id=nFile hidden multiple><textarea id=nPath rows=2 placeholder="or paths, one per line: /path/to/app.war" style="margin-top:8px;color:#d7dde4"></textarea>
 <div class=row style="margin-top:14px;justify-content:flex-end"><button class=g onclick="dNew.close()">Cancel</button><button onclick="createProject()">Create</button></div></form></dialog>
 
 <dialog id=dSet><form method=dialog onsubmit="return false"><b>Settings</b>
@@ -926,17 +1076,17 @@ function show(id){
   cur=id;renderList();if(es){es.close();es=null}
   const m=$('#main');const p=P.find(x=>x.snap.id==id);
   if(!p){m.replaceChildren(h('p',{class:'muted'},'Create a project to begin.'));return}
-  const drop=h('div',{id:'drop'},'Drop WAR / JAR / EAR / APK / ZIP here (or click) to set the source');
-  const fi=h('input',{type:'file',hidden:''});
-  drop.onclick=()=>fi.click();fi.onchange=()=>fi.files[0]&&up(p.snap.id,fi.files[0],drop);
+  const drop=h('div',{id:'drop'},'Drop one or more WAR / JAR / EAR / APK / ZIP files here (or click) - they are added to the sources');
+  const fi=h('input',{type:'file',hidden:'',multiple:''});
+  drop.onclick=()=>fi.click();fi.onchange=()=>fi.files.length&&upAll(p.snap.id,[...fi.files],drop);
   drop.ondragover=e=>{e.preventDefault();drop.classList.add('over')};drop.ondragleave=()=>drop.classList.remove('over');
-  drop.ondrop=e=>{e.preventDefault();drop.classList.remove('over');e.dataTransfer.files[0]&&up(p.snap.id,e.dataTransfer.files[0],drop)};
-  const sp=h('input',{type:'text',value:p.source||'',placeholder:'or type a file / folder path'});
+  drop.ondrop=e=>{e.preventDefault();drop.classList.remove('over');e.dataTransfer.files.length&&upAll(p.snap.id,[...e.dataTransfer.files],drop)};
+  const sp=h('textarea',{rows:Math.max(2,Math.min(6,(p.sources||[]).length+1)),spellcheck:'false',placeholder:'Sources, one file or folder path per line'});sp.value=(p.sources||(p.source?[p.source]:[])).join('\n');sp.style.color='#d7dde4';
   const cb=k=>{const i=h('input',{type:'checkbox',checked:'',id:'c_'+k});return h('label',{style:'margin:0;color:inherit'},i,' '+k)};
   m.replaceChildren(
     h('div',{class:'row'},h('b',{style:'font-size:16px'},p.name),h('span',{class:'sp',style:'flex:1'}),h('button',{class:'g',onclick:async()=>{if(confirm('Remove this project from the list? (files stay on disk)')){await api('/api/delete',{id});cur=null;load()}}},'Remove')),
     h('div',{class:'muted'},'Reports folder: '+p.dest),drop,
-    h('div',{class:'row'},sp,h('button',{class:'g',onclick:async()=>{await api('/api/source',{id,source:sp.value});await load(1);alert('Source saved')}},'Set path')),
+    h('div',{class:'row'},sp,h('button',{class:'g',onclick:async()=>{await api('/api/source',{id,source:sp.value});await load(1);show(id)}},'Set sources')),
     h('div',{class:'row'},cb('semgrep'),cb('codeql'),cb('sonarqube'),h('button',{id:'run',onclick:()=>run(id,false)},'▶ Run scan'),h('button',{id:'rep',class:'g',onclick:()=>run(id,true)},'Report only'),h('button',{id:'stop',class:'r',onclick:()=>api('/api/cancel',{id})},'Stop')),
     cmdPanel(id),h('div',{id:'steps',class:'row'}),h('div',{id:'files',class:'row'}),
     h('div',{class:'row'},h('b',{},'Live log'),h('label',{style:'margin:0'},h('input',{type:'checkbox',checked:'',onchange:e=>follow=e.target.checked}),' follow'),h('button',{class:'g',onclick:()=>$('#log').replaceChildren()},'Clear')),
@@ -960,25 +1110,27 @@ function setStatus(s){
 let lastTa=null;
 function ins(t){const ta=lastTa||$('#t_semgrep');if(!ta)return;const a=ta.selectionStart,b=ta.selectionEnd;ta.value=ta.value.slice(0,a)+t+ta.value.slice(b);ta.focus();ta.selectionStart=ta.selectionEnd=a+t.length}
 function cmdPanel(id){
-  const d=h('details',{open:''},h('summary',{style:'cursor:pointer;margin-bottom:6px'},'Commands (edit the options, then press Run)'));
+  const d=h('details',{open:''},h('summary',{style:'cursor:pointer;margin-bottom:6px'},'Commands (edit the options, then press Run)'),h('div',{id:'det',class:'muted',style:'margin-bottom:6px'}));
   const chips=h('div',{class:'row'},h('span',{class:'muted'},'Drag or click a placeholder into a command:'));const box=h('div',{});
   d.append(chips,box,h('div',{class:'muted',style:'font-size:12px;margin-top:6px'},'{scan}=source folder, {out}=report file, {work}=work folder, {db}=CodeQL database, {lang}/{suite}=auto-detected CodeQL language/queries, {key}=Sonar project key, {token}=Sonar token (hidden in logs). One command per line. Lines starting with # are ignored. You can replace any option or type your own flags.'));
   api('/api/cmds?id='+id).then(c=>{
+    $('#det').textContent=c.detected?'Detected: '+c.detected+' - commands below are set from this (editing a command overrides it; changing the sources regenerates them).':'Add a source and the commands adapt to what is detected.';
     c.vars.forEach(v=>{const t='{'+v+'}';const ch=h('span',{class:'pill',draggable:'true',style:'cursor:grab'},t);ch.ondragstart=e=>e.dataTransfer.setData('text/plain',t);ch.onclick=()=>ins(t);chips.append(ch)});
     ['semgrep','codeql','sonarqube'].forEach(k=>{const ta=h('textarea',{id:'t_'+k,rows:k=='codeql'?3:2,spellcheck:'false'});ta.value=c.cmds[k];ta.onfocus=()=>lastTa=ta;
       box.append(h('div',{class:'row',style:'margin-top:8px'},h('b',{},k),h('button',{class:'g',onclick:()=>{ta.value=c.defaults[k]}},'Reset to default')),ta)})});
   return d}
 async function run(id,ro){const steps=['semgrep','codeql','sonarqube'].filter(k=>$('#c_'+k).checked);const cmds={};['semgrep','codeql','sonarqube'].forEach(k=>{const t=$('#t_'+k);if(t)cmds[k]=t.value});await api('/api/run',{id,steps,report_only:ro,cmds})}
+async function upAll(id,files,box){for(const f of files)await up(id,f,box)}
 function up(id,file,box){return new Promise(res=>{const x=new XMLHttpRequest();x.open('POST','/api/upload?id='+id+'&name='+encodeURIComponent(file.name));x.setRequestHeader('X-ScanHub','1');
   x.upload.onprogress=e=>box&&(box.textContent='Uploading '+file.name+' '+Math.round(e.loaded*100/e.total)+'%');
   x.onload=async()=>{const d=JSON.parse(x.responseText);if(d.error)alert(d.error);await load(1);if(cur==id)show(id);res()};x.send(file)})}
 
-function openNew(){$('#nName').value='';$('#nDest').value='';$('#nPath').value='';pending=null;$('#nDrop').textContent='Drop file here or click';dNew.showModal()}
-const nd=$('#nDrop');nd.onclick=()=>$('#nFile').click();$('#nFile').onchange=e=>setPending(e.target.files[0]);
-nd.ondragover=e=>e.preventDefault();nd.ondrop=e=>{e.preventDefault();setPending(e.dataTransfer.files[0])};
-function setPending(f){pending=f;nd.textContent=f?'Selected: '+f.name:'Drop file here or click';if(f&&!$('#nName').value)$('#nName').value=f.name.replace(/\.[^.]+$/,'')}
+function openNew(){$('#nName').value='';$('#nDest').value='';$('#nPath').value='';pending=null;$('#nDrop').textContent='Drop files here or click';dNew.showModal()}
+const nd=$('#nDrop');nd.onclick=()=>$('#nFile').click();$('#nFile').onchange=e=>setPending([...e.target.files]);
+nd.ondragover=e=>e.preventDefault();nd.ondrop=e=>{e.preventDefault();setPending([...e.dataTransfer.files])};
+function setPending(fs){pending=fs.length?fs:null;nd.textContent=pending?'Selected: '+fs.map(f=>f.name).join(', '):'Drop files here or click';if(pending&&!$('#nName').value)$('#nName').value=fs[0].name.replace(/\.[^.]+$/,'')}
 async function createProject(){const d=await api('/api/project',{name:$('#nName').value,dest:$('#nDest').value,source:$('#nPath').value});dNew.close();
-  await load(1);cur=d.id;if(pending)await up(d.id,pending,null);await load(1);show(d.id)}
+  await load(1);cur=d.id;if(pending)await upAll(d.id,pending,null);await load(1);show(d.id)}
 
 async function openSettings(){const c=await chips();sSem.value=c.semgrep;sCq.value=c.codeql;sSc.value=c.sonar_scanner;sJx.value=c.jadx;sCfg.value=c.semgrep_configs;sUrl.value=c.sonar_url;sTok.value='';tokSet.textContent=c.sonar_token_set?'(saved)':'(not set)';sBuild.textContent=c.build;dSet.showModal()}
 async function saveSettings(){await api('/api/config',{semgrep:sSem.value,codeql:sCq.value,sonar_scanner:sSc.value,jadx:sJx.value,semgrep_configs:sCfg.value,sonar_url:sUrl.value,sonar_token:sTok.value});dSet.close();chips()}

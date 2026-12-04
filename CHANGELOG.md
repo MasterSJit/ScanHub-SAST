@@ -14,6 +14,28 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.2.0] - 2026-12-04
+Scan several inputs together, and commands adapt to what is detected.
+### Added
+- Several files/folders per project (drop many files at once, or one path per line); they are scanned together into one set of reports, each under its own sub-folder.
+- Project detection (Java WAR/JAR, Android, JSP, PHP, Node, Python, .NET, Go, Ruby ...) from the file list, no extraction needed. Shown above the commands.
+### Changed
+- Commands are generated from the detection: extra Semgrep packs per language, concrete CodeQL language/queries, SonarQube Java options only for Java. Changing the sources regenerates them (hand edits to commands are reset).
+- CodeQL on a project with no supported language (e.g. PHP only) is skipped with an explanation.
+### Fixed
+- The CodeQL query-pack check added in 0.1.2 wrongly reported an installed Java pack as missing; it now uses `codeql resolve packs`.
+### Deploy notes
+None
+
+## [0.1.3] - 2026-12-04
+Large WARs no longer look stuck on Semgrep.
+### Added
+- The live log prints "still running (Ns)" every 30s while a tool is silent.
+### Changed
+- Default Semgrep command adds --timeout 20, --timeout-threshold 3, --max-target-bytes 1000000 and skips *.min.js and node_modules, so huge libraries and giant decompiled files cannot stall a scan. Per-project edited commands are not changed (use Reset to default).
+### Deploy notes
+None
+
 ## [0.1.2] - 2026-12-04
 CodeQL now explains a missing query pack instead of failing.
 ### Changed
