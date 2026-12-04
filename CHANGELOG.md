@@ -14,6 +14,13 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.5.1] - 2026-12-04
+No more scary tracebacks in the terminal when a browser tab closes.
+### Fixed
+- Closing or refreshing the browser tab (which drops its live-log connection) no longer prints "Connection reset by peer" / "Broken pipe" tracebacks in the terminal.
+### Deploy notes
+None
+
 ## [0.5.0] - 2026-12-04
 Light and dark themes and a redesigned, animated interface.
 ### Added

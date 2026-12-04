@@ -1397,6 +1397,12 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
+    def handle_error(self, request, client_address):
+        # A browser tab closing or refreshing drops its live-log connection; that is normal, not an error worth a traceback.
+        if isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)):
+            return
+        super().handle_error(request, client_address)
+
 
 INDEX = r"""<!doctype html><html><head><meta charset=utf-8><title>ScanHub</title>
 <meta name=viewport content="width=device-width,initial-scale=1">
