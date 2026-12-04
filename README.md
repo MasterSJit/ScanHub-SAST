@@ -23,6 +23,10 @@ Opens http://127.0.0.1:8765 (local only).
 
 Tick "snyk (cloud)" next to the other scanners. It needs the Snyk CLI (`brew install snyk-cli` or `npm install -g snyk`) and a free Snyk account (`snyk auth` once). **Snyk Code uploads the source code to Snyk's cloud**, so ScanHub asks you to confirm every time. Do not use it on client code you are not allowed to upload.
 
+## Updates
+
+Settings > Update source: put the URL of a `version.json` (or a folder that holds it). ScanHub checks at start and every 6 hours and shows a popup when a newer version exists, with the release notes and a live log. Nothing installs until you press "Update now"; checksums are verified, the old files are backed up to `.scanhub-backup/`, and ScanHub restarts itself. To publish a release: bump the version, then `scripts/make-release.sh` and host the `dist/` folder anywhere.
+
 ## What you get in the reports folder
 
 ```
