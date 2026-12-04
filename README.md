@@ -1,0 +1,40 @@
+# ScanHub
+
+One Python file, no packages to install (Python 3.8+). Works on Windows and Mac.
+
+## Start
+
+```
+python scanhub.py          (Mac: python3 scanhub.py)
+python scanhub.py --version
+```
+
+Opens http://127.0.0.1:8765 (local only).
+
+## First time
+
+1. Settings: set the SonarQube URL and token. Tool paths are found automatically; set them only if a chip at the top shows red.
+2. New project: name, reports folder, then drop a WAR / JAR / EAR / APK / ZIP (or type a file/folder path).
+3. Tick Semgrep / CodeQL / SonarQube, edit the commands if you want, press Run scan.
+
+## What you get in the reports folder
+
+```
+<name>_semgrep.json   <name>_codeql.sarif   <name>_sonarqube.json
+<name>_combined_report.html  (common table + unique table)
+<name>_comparison.csv        <name>_scan.log
+<name>_work\  (extracted files, decompiled code, CodeQL database)
+```
+
+## Extra tools needed
+
+- jadx (decompiles APK / JAR / WAR classes): `brew install jadx`, or download from GitHub releases.
+- sonar-scanner, semgrep, codeql, and a running SonarQube server (Docker).
+
+## Commands box
+
+Each scanner has an editable command. Drag a `{placeholder}` chip into it, or click the chip. Click "Reset to default" to go back. Your edits are saved per project.
+
+## Versioning
+
+Version lives in `VERSION`; history in `CHANGELOG.md`. Bump with `scripts/bump-version.sh major|minor|patch`. Run `python3 -m unittest discover tests` to check they match.
