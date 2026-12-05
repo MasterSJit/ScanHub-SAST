@@ -12,6 +12,8 @@ python scanhub.py --no-install   (skip the first-run install below)
 
 Opens http://127.0.0.1:8765 (local only).
 
+Full feature list: [FEATURES.md](FEATURES.md).
+
 ## Requirements
 ScanHub itself needs only Python 3. `requirements.txt` lists optional scanner packages (semgrep, bandit). On the first run ScanHub checks them and runs `pip install` for any that are missing before it starts; if pip fails it still starts and tells you the command to run. The result is remembered until `requirements.txt` changes. Skip it with `--no-install` or `SCANHUB_NO_INSTALL=1`.
 

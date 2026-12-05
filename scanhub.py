@@ -1219,11 +1219,11 @@ a{color:var(--ac)}.act{display:flex;gap:8px;flex-wrap:wrap;align-items:center;ma
 @media print{header button,.bar,.act,.modal,.fbar{display:none!important}header{position:static}.bd{display:block!important}.row{break-inside:avoid;page-break-inside:avoid}.ms{white-space:normal}body{background:#fff}}
 </style></head><body>
 <header><h1>__TITLE__ - scan report</h1><small id=meta></small>
-<div class=bar><button id=th>Dark / light</button><button onclick=print()>Print / PDF</button><button id=csv>Download CSV</button><button id=tri>Download triage</button></div></header>
+<div class=bar><button id=th>Dark / light</button><button onclick=print()>Print / PDF</button><button id=csv>Download CSV</button><button id=tri>Download triage</button><button id=sar>Download SARIF</button><button id=jsn>Download JSON</button><button id=msk class=on>Secrets: masked</button></div></header>
 <main>
 <div class=cards id=kpis></div>
 <div class=grid><div class=box><h3>Severity</h3><div id=c_sev></div></div><div class=box><h3>Findings per tool</h3><div id=c_tool></div></div>
-<div class=box><h3>Most affected files</h3><div id=c_file></div></div><div class=box><h3>Tool overlap (shared findings)</h3><div id=c_ov></div></div></div>
+<div class=box><h3>Most affected files</h3><div id=c_file></div></div><div class=box><h3>Tool overlap (shared findings)</h3><div id=c_ov></div></div><div class=box><h3>Top weaknesses (CWE)</h3><div id=c_cwe></div></div></div>
 <div class=box><h3>Compare these tools (tick / untick, results update)</h3><div class="bar tc" id=tools></div>
 <div class=bar><span class=mu>Same finding when in the same file and within</span><input id=tol type=number min=0 max=50 style="width:70px"><span class=mu>lines (and matching CWE when both tools give one)</span></div></div>
 <div class="bar fbar"><input id=q type=search placeholder="Search file, rule, message ...  ( / )">
@@ -1242,7 +1242,7 @@ const SC={Critical:'#7c3aed',High:'#dc2626',Medium:'#d97706',Low:'#2563eb',Info:
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const TK='sh-tri-'+D.meta.name;let TRI={};try{TRI=JSON.parse(localStorage.getItem(TK)||'{}')}catch(e){}
 const S={tools:new Set(D.tools.filter(t=>t.on).map(t=>t.name)),tol:D.meta.tol,cat:'all',sev:new Set(SEV),q:'',st:'',sort:'sev',grp:false,lim:150,open:new Set()};
-let CL=[];
+let CL=[];S.mask=true;
 function cluster(){const by={};D.f.forEach(f=>{if(S.tools.has(f.tool))(by[f.fk]=by[f.fk]||[]).push(f)});CL=[];
  Object.values(by).forEach(it=>{it.sort((a,b)=>a.line-b.line);const cs=[];
   it.forEach(f=>{let hit=null;for(const c of cs){const r=c[0];if(Math.abs(r.line-f.line)<=S.tol&&(!r.cwe.length||!f.cwe.length||r.cwe.some(x=>f.cwe.includes(x)))){hit=c;break}}hit?hit.push(f):cs.push([f])});
@@ -1253,15 +1253,18 @@ const stOf=c=>TRI[c.key]||'Open';
 function vis(){const q=S.q.toLowerCase();let r=CL.filter(c=>S.sev.has(c.sev)&&(S.cat==='all'||(S.cat==='common'?c.common:S.cat==='unique'?!c.common:c.tools.length>=+S.cat))&&(!S.st||stOf(c)===S.st)&&(!q||(c.file+' '+c.items.map(x=>x.rule+' '+x.msg).join(' ')).toLowerCase().includes(q)));
  r.sort((a,b)=>S.sort==='file'?a.file.localeCompare(b.file)||a.line-b.line:S.sort==='tools'?b.tools.length-a.tools.length||RK[a.sev]-RK[b.sev]:RK[a.sev]-RK[b.sev]||b.tools.length-a.tools.length||a.file.localeCompare(b.file));return r}
 function bars(el,rows,col){const m=Math.max(1,...rows.map(r=>r[1]));$(el).innerHTML=rows.length?rows.map(r=>`<div class=br><span title="${esc(r[0])}">${esc(r[0])}</span><i style="width:${Math.max(2,r[1]/m*60)}%;background:${col(r[0])}"></i><b>${r[1]}</b></div>`).join(''):'<span class=mu>none</span>'}
-function stats(){const com=CL.filter(c=>c.common).length;$('#kpis').innerHTML=`<div class=kpi><b>${CL.length}</b>Issues</div><div class="kpi ok"><b>${com}</b>Common (2+ tools)</div><div class="kpi wn"><b>${CL.length-com}</b>Unique (1 tool)</div>`+
+function stats(){const com=CL.filter(c=>c.common).length;$('#kpis').innerHTML=`<div class=kpi><b>${CL.length}</b>Issues</div><div class=kpi title="Critical 10, High 5, Medium 2, Low 1"><b>${CL.reduce((a,c)=>a+({Critical:10,High:5,Medium:2,Low:1}[c.sev]||0),0)}</b>Risk score</div><div class="kpi ok"><b>${com}</b>Common (2+ tools)</div><div class="kpi wn"><b>${CL.length-com}</b>Unique (1 tool)</div>`+
  D.tools.map(t=>`<div class=kpi style="opacity:${S.tools.has(t.name)?1:.4}"><b>${t.n}</b>${t.name}</div>`).join('');
  bars('#c_sev',SEV.map(s=>[s,CL.filter(c=>c.sev===s).length]),k=>SC[k]);
  bars('#c_tool',[...S.tools].map(t=>[t,CL.filter(c=>c.tools.includes(t)).length]),k=>TC[k]||'#64748b');
  const fc={};CL.forEach(c=>fc[c.file]=(fc[c.file]||0)+1);bars('#c_file',Object.entries(fc).sort((a,b)=>b[1]-a[1]).slice(0,8).map(([f,n])=>[f.split('/').slice(-2).join('/'),n]),()=>'#4f46e5');
+ const cw={};CL.forEach(c=>[...new Set(c.items.flatMap(x=>x.cwe))].forEach(n=>cw[n]=(cw[n]||0)+1));bars('#c_cwe',Object.entries(cw).sort((a,b)=>b[1]-a[1]).slice(0,8).map(([n,k])=>['CWE-'+n,k]),()=>'#d97706');
  const ts=[...S.tools],ov=[];for(let i=0;i<ts.length;i++)for(let j=i+1;j<ts.length;j++)ov.push([ts[i]+' + '+ts[j],CL.filter(c=>c.tools.includes(ts[i])&&c.tools.includes(ts[j])).length]);bars('#c_ov',ov,()=>'#16a34a')}
+const MK=[/((?:pass(?:word|wd)?|secret|token|api[_-]?key|apikey|auth(?:orization)?|bearer|private[_-]?key|access[_-]?key)["']?\s*[:=]\s*["']?)([^\s"',;)]{4,})/gi,/\bAKIA[0-9A-Z]{16}\b/g,/\b[A-Za-z0-9+\/_-]{40,}={0,2}/g];
+function mask(t){if(!S.mask)return t;t=t.replace(MK[0],(m,a)=>a+'********');return t.replace(MK[1],'AKIA****************').replace(MK[2],'****************')}
 function snip(c){let it=c.items.find(x=>x.sn);if(!it)return '<div class=mu>Source file not found in the scanned files, so no snippet.</div>';
- const sn=D.sn[it.sn],hits=new Set(c.items.map(x=>x.line));return `<div class=mu>${esc(it.file)} - lines ${sn.s}-${sn.s+sn.l.length-1}</div><pre class=code>`+sn.l.map((t,i)=>{const n=sn.s+i;return `<div class="ln${hits.has(n)?' hit':''}"><span>${n}</span><span>${esc(t)||' '}</span></div>`}).join('')+'</pre>'}
-function vline(c){const it=c.items.find(x=>x.sn);if(!it)return '';const sn=D.sn[it.sn],i=c.line-sn.s;return i>=0&&i<sn.l.length?sn.l[i].trim():''}
+ const sn=D.sn[it.sn],hits=new Set(c.items.map(x=>x.line));return `<div class=mu>${esc(it.file)} - lines ${sn.s}-${sn.s+sn.l.length-1}</div><pre class=code>`+sn.l.map((t,i)=>{const n=sn.s+i;return `<div class="ln${hits.has(n)?' hit':''}"><span>${n}</span><span>${esc(mask(t))||' '}</span></div>`}).join('')+'</pre>'}
+function vline(c){const it=c.items.find(x=>x.sn);if(!it)return '';const sn=D.sn[it.sn],i=c.line-sn.s;return i>=0&&i<sn.l.length?mask(sn.l[i].trim()):''}
 function fixText(c){const k=D.kb[c.kb];let t=[];if(k){t.push(k[0]+': '+k[1]);k[2].forEach((x,i)=>t.push((i+1)+'. '+x));if(k[4])t.push('Prefer: '+k[4])}else t.push('See the tool message and review the code around the line.');
  c.items.filter(x=>x.fix).forEach(x=>t.push('Tool suggestion ('+x.tool+'): '+x.fix));return t}
 function fixInline(c){return '<div class=fixp><h4>How to fix</h4>'+fixText(c).map(x=>'<div>'+esc(x)+'</div>').join('')+'</div>'}
@@ -1288,6 +1291,13 @@ const q2=s=>'"'+String(s).replace(/"/g,'""')+'"';
 $('#csv').onclick=()=>dl(D.meta.name+'_view.csv','\ufeff'+['Category,File,Line,Severity,Found by,Status,CWE,Rules,Message,Vulnerable code,How to fix'].concat(V.map(c=>[c.common?'COMMON':'UNIQUE',c.file,c.line,c.sev,c.tools.join('+'),stOf(c),[...new Set(c.items.flatMap(x=>x.cwe))].map(n=>'CWE-'+n).join(' '),c.items.map(x=>x.tool+':'+x.rule).join(' | '),c.items.map(x=>x.tool+': '+x.msg).join(' || '),vline(c),fixText(c).join(' ')].map(q2).join(','))).join('\r\n'),'text/csv;charset=utf-8');
 let _pl=0;addEventListener('beforeprint',()=>{_pl=S.lim;S.lim=1e9;V=vis();let h='';V.forEach(c=>h+=row(c).replace('class="row','class="row open').replace('<div class=bd></div>','<div class=bd>'+body(c)+'</div>'));$('#list').innerHTML=h});
 addEventListener('afterprint',()=>{S.lim=_pl;render()});
+$('#sar').onclick=()=>{const rs=[];V.forEach(c=>c.items.forEach(x=>rs.push({ruleId:x.tool+':'+x.rule,level:({Critical:'error',High:'error',Medium:'warning',Low:'note',Info:'note'})[x.sev]||'warning',message:{text:x.msg},locations:[{physicalLocation:{artifactLocation:{uri:x.file},region:{startLine:x.line}}}],properties:{severity:x.sev,tool:x.tool,cwe:x.cwe,common:c.common,status:stOf(c)}})));
+ dl(D.meta.name+'_combined.sarif',JSON.stringify({version:'2.1.0',$schema:'https://json.schemastore.org/sarif-2.1.0.json',runs:[{tool:{driver:{name:'ScanHub',version:D.meta.ver}},results:rs}]},null,1),'application/json')};
+$('#jsn').onclick=()=>dl(D.meta.name+'_combined.json',JSON.stringify({meta:D.meta,findings:V.map(c=>({file:c.file,line:c.line,severity:c.sev,common:c.common,tools:c.tools,status:stOf(c),vulnerable_code:vline(c),how_to_fix:fixText(c),items:c.items.map(x=>({tool:x.tool,rule:x.rule,line:x.line,message:x.msg,cwe:x.cwe}))}))},null,1),'application/json');
+$('#msk').onclick=e=>{S.mask=!S.mask;e.target.textContent=S.mask?'Secrets: masked':'Secrets: shown';e.target.classList.toggle('on',S.mask);render()};
+let ACT=-1;function actv(d){const r=[...document.querySelectorAll('#list .row')];if(!r.length)return;ACT=Math.max(0,Math.min(r.length-1,ACT+d));r.forEach(x=>x.style.outline='');r[ACT].style.outline='2px solid var(--ac)';r[ACT].scrollIntoView({block:'center'})}
+addEventListener('keydown',e=>{if(/INPUT|TEXTAREA|SELECT/.test((document.activeElement||{}).tagName||'')||e.metaKey||e.ctrlKey)return;const r=[...document.querySelectorAll('#list .row')];
+ if(e.key==='j')actv(1);else if(e.key==='k')actv(-1);else if((e.key==='Enter'||e.key==='o')&&r[ACT])tg(+r[ACT].id.slice(1));else if(e.key==='f'&&r[ACT])fix(+r[ACT].id.slice(1))});
 $('#tri').onclick=()=>dl(D.meta.name+'_triage.json',JSON.stringify(TRI,null,1),'application/json');
 $('#th').onclick=()=>{const h=document.documentElement,t=h.dataset.theme==='dark'?'light':'dark';h.dataset.theme=t;localStorage.setItem('sh-rtheme',t)};
 if(localStorage.getItem('sh-rtheme'))document.documentElement.dataset.theme=localStorage.getItem('sh-rtheme');else if(matchMedia('(prefers-color-scheme:dark)').matches)document.documentElement.dataset.theme='dark';
