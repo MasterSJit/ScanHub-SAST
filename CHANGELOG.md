@@ -14,6 +14,13 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.12.1] - 2026-12-06
+Regenerate report keeps the code snippets even when the extracted source copy is gone.
+### Fixed
+- Regenerate / Export report said "Source file not found" for every finding when the extracted source copy (`<name>_work/src`) no longer existed. It now extracts the source again first, and for a folder source it reads the folder directly.
+### Deploy notes
+None
+
 ## [0.12.0] - 2026-12-06
 The report gains SARIF/JSON export, secret masking, a risk score, a CWE chart and keyboard keys.
 ### Added

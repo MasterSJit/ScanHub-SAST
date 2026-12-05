@@ -1334,12 +1334,19 @@ def pipeline(pid, sel, report_only, opts=None):
         job.logfile = open(dest / f"{name}_scan.log", "a", encoding="utf-8")
         job.cancel = False
         job.running = True
-        wanted = ["report"] if report_only else ["prepare"] + [s for s in ("semgrep", "codeql", "sonarqube", "snyk", "bearer", *EXTRA) if s in sel] + ["report"]
+        _SRC_CACHE.clear()
+        # regenerating needs the source for the code snippets: reuse the extracted copy, else rebuild it
+        rebuild = bool(report_only and get_sources(prj) and not (ctx_dir := work / "src").is_dir() and not (len(get_sources(prj)) == 1 and Path(get_sources(prj)[0]).is_dir()))
+        wanted = ["report"] if report_only and not rebuild else (["prepare", "report"] if report_only else ["prepare"] + [s for s in ("semgrep", "codeql", "sonarqube", "snyk", "bearer", *EXTRA) if s in sel] + ["report"])
         job.steps = {s: "pending" for s in wanted}
         job.log(f"===== Scan started: {prj['name']} ({src_label(prj)}) - ScanHub {VERSION} =====")
         if get_sources(prj):
             job.log("Detected: " + detect_profile(get_sources(prj))["label"])
         ctx = {"scan": work / "src"}
+        if report_only and get_sources(prj):
+            one = Path(get_sources(prj)[0])
+            if len(get_sources(prj)) == 1 and one.is_dir():
+                ctx["scan"] = one  # a folder is scanned in place
 
         def attempt(step, fn):
             if job.cancel:
@@ -1362,6 +1369,11 @@ def pipeline(pid, sel, report_only, opts=None):
                 job.step(step, "failed")
             return None
 
+        if report_only and rebuild:
+            job.log("Source copy for snippets is missing, extracting it again ...")
+            c = attempt("prepare", lambda: prepare(job, prj, work))
+            if c:
+                ctx = c
         if not report_only:
             c = attempt("prepare", lambda: prepare(job, prj, work))
             if not c:
