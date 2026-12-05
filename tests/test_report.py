@@ -112,3 +112,22 @@ class RequirementsTests(unittest.TestCase):
         with um.patch.object(sys, "argv", ["scanhub.py", "--no-install"]), \
              um.patch.object(sh.subprocess, "run", side_effect=AssertionError("must not run")):
             sh.ensure_requirements()
+
+
+class RegenerateTests(unittest.TestCase):
+    def test_regenerate_rebuilds_missing_sources_and_keeps_snippets(self):
+        import zipfile
+        d = Path(tempfile.mkdtemp())
+        z = d / "app.zip"
+        with zipfile.ZipFile(z, "w") as f:
+            f.writestr("src/A.java", "\n".join(f"line{i}" for i in range(1, 30)))
+        dest = d / "out"
+        dest.mkdir()
+        (dest / "p_codeql.sarif").write_text(sarif("CodeQL", 10), "utf-8")
+        pid = "regen1"
+        sh.PROJECTS[pid] = {"name": "p", "dest": str(dest), "sources": [str(z)], "source": str(z), "cmds": {}}
+        sh.pipeline(pid, [], True, None)  # no work/src yet: it must be extracted again
+        page = (dest / "p_combined_report.html").read_text("utf-8")
+        data = json.loads(re.search(r'id=data>(.*?)</script>', page, re.S).group(1))
+        self.assertTrue(data["sn"], "snippet missing after regenerate")
+        self.assertTrue((dest / "p_work" / "src").is_dir())
