@@ -14,6 +14,16 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.15.0] - 2026-12-06
+Picking scan tools is now click-to-toggle cards with quick selection and a remembered choice.
+### Changed
+- Scan row: tools are cards you click to select or unselect (instead of small checkboxes), showing installed / installs on run and a cloud tag for Snyk and Aikido.
+- Nothing is selected by default.
+- Quick buttons: All, Installed, Recommended (the main scanners plus tools that match the detected languages) and None, with a live "N of 13 selected" counter; the Run button shows the count and asks you to pick a tool if none is selected.
+- The selection is saved per project and restored the next time you open it.
+### Deploy notes
+None
+
 ## [0.14.0] - 2026-12-06
 Keyboard shortcuts in the log dock for stop, force kill, run, regenerate, restart and more.
 ### Added

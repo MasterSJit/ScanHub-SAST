@@ -2313,6 +2313,12 @@ main>.card:last-child{flex:1;min-height:340px}
 .term.min{height:auto}.term.min #log,.term.min .tstat,.term.min .rsz{display:none}
 .term:focus{outline:none}.term:focus-within .tbar{box-shadow:inset 0 -2px 0 var(--a1)}
 #khelp{position:absolute;z-index:6;left:50%;top:50%;transform:translate(-50%,-50%);max-height:90%;overflow:auto;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 18px;box-shadow:0 12px 40px #0008;font-size:13px}#khelp td{padding:2px 12px 2px 0}#khelp kbd{background:var(--bg);border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;padding:0 6px;font:12px ui-monospace,Menlo,monospace}
+.selbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}.selbar .sp{flex:1}button.sm{padding:3px 11px;font-size:12px}
+.tools{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin-bottom:10px}
+.tool{display:flex;align-items:center;gap:8px;padding:8px 11px;border-radius:12px;border:1px solid var(--line);background:var(--in);cursor:pointer;user-select:none;margin:0;color:var(--text);transition:border-color .15s,background .15s,transform .1s;position:relative;flex-wrap:wrap}
+.tool:hover{border-color:var(--a1);transform:translateY(-1px)}.tool .tk{width:18px;height:18px;border-radius:6px;border:1.5px solid var(--line);display:grid;place-items:center;font-size:12px;color:transparent;flex:none}
+.tool.on{border-color:var(--a1);background:var(--okbg,rgba(99,102,241,.12))}.tool.on .tk{background:linear-gradient(135deg,var(--a1),var(--a2));border-color:transparent;color:#fff}
+.tool .tn{font-weight:560}.tool .ts{flex-basis:100%;margin-left:26px;font-size:11px;color:var(--muted);margin-top:-4px}.tool .cloud{font-size:10px;padding:0 6px;border-radius:99px;background:var(--warnbg);color:var(--warn)}
 .jump{position:absolute;right:22px;bottom:34px;z-index:3;padding:5px 12px;border-radius:999px;font-size:12px;box-shadow:0 4px 16px #0006}.term.min .jump{display:none!important}
 .rsz{position:absolute;left:0;right:0;top:-6px;height:10px;cursor:ns-resize;z-index:2}.rsz:hover,.rsz.drag{background:linear-gradient(transparent,var(--a1) 45%,transparent)}
 body.docked .wrap{min-height:0}
@@ -2472,14 +2478,23 @@ function show(id){
   drop.ondragover=e=>{e.preventDefault();drop.classList.add('over')};drop.ondragleave=()=>drop.classList.remove('over');
   drop.ondrop=e=>{e.preventDefault();drop.classList.remove('over');const fs=dropFiles(e.dataTransfer);fs.length&&upAll(p.snap.id,fs,drop)};
   const sp=h('textarea',{rows:Math.max(2,Math.min(6,(p.sources||[]).length+1)),spellcheck:'false',placeholder:'Sources, one file or folder path per line'});sp.value=(p.sources||(p.source?[p.source]:[])).join('\n');
-  const cb=(k,on=true)=>{const a={type:'checkbox',id:'c_'+k};if(on)a.checked='';return h('label',{style:'margin:0;color:inherit',title:k=='snyk'?'Snyk Code uploads the source code to Snyk\'s cloud':''},h('input',a),' '+k+(k=='snyk'?' (cloud)':''),h('small',{id:'cl_'+k,class:'muted',style:'margin-left:3px'},''))};
+  const SK='sh-sel-'+id;let saved=[];try{saved=JSON.parse(localStorage.getItem(SK)||'[]')}catch(e){}
+  const cb=(k)=>{const a={type:'checkbox',id:'c_'+k,hidden:''};if(saved.includes(k))a.checked='';const inp=h('input',a);
+    const lab=h('label',{class:'tool'+(a.checked===''?' on':''),id:'tl_'+k,title:k=='snyk'?'Snyk Code uploads the source code to Snyk\'s cloud':k=='aikido'?'Aikido uploads the source code to Aikido\'s cloud':'Click to select / unselect'},inp,h('span',{class:'tk'},'✓'),h('span',{class:'tn'},k),
+      (k=='snyk'||k=='aikido')?h('span',{class:'cloud'},'cloud'):'',h('small',{id:'cl_'+k,class:'ts'},''));
+    inp.onchange=()=>{selSync(id)};setTimeout(()=>selSync(id),0);return lab};
   m.replaceChildren(
   h('section',{class:'card'},
     h('div',{class:'row'},h('div',{class:'title'},p.name),h('span',{class:'sp',style:'flex:1'}),h('button',{class:'g',onclick:async()=>{if(confirm('Remove this project from the list? (files stay on disk)')){await api('/api/delete',{id});cur=null;load()}}},'Remove')),
     h('div',{class:'muted'},'Reports folder: '+p.dest),h('h3',{},'Sources'),drop,
     h('div',{class:'row'},sp,h('button',{class:'g',onclick:async()=>{await api('/api/source',{id,source:sp.value});await load(1);show(id)}},'Set sources'),h('button',{class:'g',onclick:async()=>{const f=await pickFolder();if(f){sp.value=(sp.value.trim()?sp.value.trim()+'\n':'')+f;await api('/api/source',{id,source:sp.value});await load(1);show(id)}}},'Pick folder...'))),
   h('section',{class:'card'},h('h3',{},'Scan'),
-    h('div',{class:'row'},...ALLT.map(k=>cb(k,k=='semgrep'||k=='codeql'||k=='sonarqube')),h('button',{id:'run',onclick:()=>run(id,false)},'▶ Run scan'),h('button',{id:'regen',class:'g',title:'Rebuild the combined report from the results already on disk, without scanning again',onclick:()=>api('/api/run',{id,steps:[],report_only:true})},'↻ Regenerate report'),h('button',{id:'rep',class:'g',onclick:()=>openExport(id)},'Export report…'),h('button',{id:'stop',class:'r',onclick:()=>api('/api/cancel',{id})},'Stop')),
+    h('div',{class:'selbar'},h('b',{},'Tools'),h('span',{id:'selcnt',class:'muted'},'none selected'),h('span',{class:'sp'}),
+      h('button',{class:'g sm',onclick:()=>selSet(id,k=>true),title:'Select every tool'},'All'),h('button',{class:'g sm',onclick:()=>selSet(id,k=>(CINFO[id]||{}).installed&&CINFO[id].installed[INSK[k]||k]),title:'Only tools already installed'},'Installed'),
+      h('button',{class:'g sm',onclick:()=>selSet(id,k=>['semgrep','codeql','sonarqube'].includes(k)||(((CINFO[id]||{}).langs||[]).some(x=>(REL[k]||[]).includes(x)))),title:'The main scanners plus the tools that match the languages found'},'Recommended'),
+      h('button',{class:'g sm',onclick:()=>selSet(id,k=>false),title:'Unselect everything'},'None')),
+    h('div',{class:'tools'},...ALLT.map(cb)),
+    h('div',{class:'row'},h('button',{id:'run',onclick:()=>run(id,false)},'▶ Run scan'),h('button',{id:'regen',class:'g',title:'Rebuild the combined report from the results already on disk, without scanning again',onclick:()=>api('/api/run',{id,steps:[],report_only:true})},'↻ Regenerate report'),h('button',{id:'rep',class:'g',onclick:()=>openExport(id)},'Export report…'),h('button',{id:'stop',class:'r',onclick:()=>api('/api/cancel',{id})},'Stop')),
     cmdPanel(id)),
   h('section',{class:'card'},h('div',{id:'steps',class:'row'}),h('div',{id:'files',class:'row'}),
     ));
@@ -2605,14 +2620,20 @@ function cmdPanel(id){
   const chips=h('div',{class:'row'},h('span',{class:'muted'},'Drag or click a placeholder into a command:'));const box=h('div',{});
   d.append(chips,box,h('div',{class:'muted',style:'font-size:12px;margin-top:6px'},'{scan}=source folder, {out}=report file, {work}=work folder, {db}=CodeQL database, {lang}/{suite}=auto-detected CodeQL language/queries, {key}=Sonar project key, {token}=Sonar token (hidden in logs). One command per line. Lines starting with # are ignored. You can replace any option or type your own flags.'));
   api('/api/cmds?id='+id).then(c=>{
-    ALLT.forEach(k=>{const ok=c.installed[INSK[k]||k],l=$('#cl_'+k),box=$('#c_'+k);if(l){l.textContent=ok?'✓':'(installs on run)';l.style.color=ok?'var(--ok,#16a34a)':'var(--warn,#b45309)'}
-      if(box&&XT.includes(k)&&ok&&(REL[k]||[]).some(x=>c.langs.includes(x)))box.checked=true});
+    ALLT.forEach(k=>{const ok=c.installed[INSK[k]||k],l=$('#cl_'+k),box=$('#c_'+k);if(l){l.textContent=ok?'installed':'installs on run';l.style.color=ok?'var(--ok,#16a34a)':'var(--warn,#b45309)'}
+      });CINFO[id]=c;selSync(id);
     $('#det').textContent=c.detected?'Detected: '+c.detected+' - commands below are set from this (editing a command overrides it; changing the sources regenerates them).':'Add a source and the commands adapt to what is detected.';
     c.vars.forEach(v=>{const t='{'+v+'}';const ch=h('span',{class:'pill',draggable:'true',style:'cursor:grab'},t);ch.ondragstart=e=>e.dataTransfer.setData('text/plain',t);ch.onclick=()=>ins(t);chips.append(ch)});
     ALLT.forEach(k=>{const ta=h('textarea',{id:'t_'+k,rows:k=='codeql'?3:2,spellcheck:'false'});ta.value=c.cmds[k];ta.onfocus=()=>lastTa=ta;
       box.append(h('div',{class:'row',style:'margin-top:8px'},h('b',{},k),h('button',{class:'g',onclick:()=>{ta.value=c.defaults[k]}},'Reset to default')),ta)})});
   return d}
+const CINFO={};
+function selSync(id){let n=0;ALLT.forEach(k=>{const i=$('#c_'+k),l=$('#tl_'+k);if(!i)return;if(i.checked)n++;l&&l.classList.toggle('on',i.checked)});
+  const c=$('#selcnt');if(c)c.textContent=n?n+' of '+ALLT.length+' selected':'none selected - pick the tools to run';const r=$('#run');if(r&&!r.disabled||r)r.textContent=n?'▶ Run scan ('+n+')':'▶ Run scan';
+  try{localStorage.setItem('sh-sel-'+id,JSON.stringify(ALLT.filter(k=>($('#c_'+k)||{}).checked)))}catch(e){}}
+function selSet(id,f){ALLT.forEach(k=>{const i=$('#c_'+k);if(i)i.checked=!!f(k)});selSync(id)}
 async function run(id,ro){const all=ALLT;const steps=all.filter(k=>$('#c_'+k).checked);
+  if(!ro&&!steps.length){alert('Select at least one tool first (use All, Installed or Recommended for a quick pick).');return}
   if(steps.includes('aikido')&&!ro&&!confirm('The Aikido local scanner uploads your source code to Aikido\'s cloud for analysis.\nDo not use it on client code you are not allowed to upload.\n\nRun Aikido anyway?'))return;
   if(steps.includes('snyk')&&!ro&&!confirm('Snyk Code uploads your source code to Snyk\'s cloud servers for analysis.\nDo not use it on client code you are not allowed to upload.\n\nRun Snyk anyway?'))return;
   const cmds={};all.forEach(k=>{const t=$('#t_'+k);if(t)cmds[k]=t.value});await api('/api/run',{id,steps,report_only:ro,cmds,snyk_ack:true})}

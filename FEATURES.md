@@ -9,7 +9,7 @@
 - Semgrep, CodeQL (one database and analysis per language, merged), SonarQube, Snyk Code, Bearer.
 - Aikido Local Scanner (optional; uploads code to Aikido; needs the binary from your Aikido account and an API key in Settings).
 - Extra: Bandit, gosec, Brakeman, SpotBugs, Psalm, PHPStan, PHP_CodeSniffer. MobSF install only.
-- Every tool shows in the Scan row (installed tick or "installs on run"); missing tools install before they run.
+- Tools are picked with click-to-toggle cards (installed / installs on run / cloud tag), nothing selected by default, quick buttons All / Installed / Recommended / None, a live "N of 13 selected" counter, and the selection is remembered per project. Missing tools install before they run.
 - Editable command per tool with placeholders and "Reset to default".
 
 ## Setup and updates
