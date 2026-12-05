@@ -14,6 +14,14 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.14.0] - 2026-12-06
+Keyboard shortcuts in the log dock for stop, force kill, run, regenerate, restart and more.
+### Added
+- Log dock keyboard shortcuts (they work only while the log has focus, so typing elsewhere is never affected; click the log, press ? for the list): `s` stop, `Shift+K` kill the running tool forcefully, `r` run scan, `g` regenerate report, `Shift+R` restart ScanHub, `f` follow, `End`/`Home` jump, `/` search, `c` clear, `w` wrap, `+`/`-` text size, `y` copy, `v` save, `m`/`n`/`h` maximize/minimize/hide, `0`-`9` switch tool tab.
+- New server calls: /api/kill (SIGKILL / taskkill /F for the running tool) and /api/restart.
+### Deploy notes
+None
+
 ## [0.13.3] - 2026-12-06
 Aikido scan no longer fails with "Not a JSON file".
 ### Fixed
