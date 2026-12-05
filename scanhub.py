@@ -7,6 +7,7 @@ destination folder, then a comparison report (common vs unique findings).
 
 Run:  python scanhub.py        (opens http://127.0.0.1:8765)
       python scanhub.py --version
+      python scanhub.py --no-install   (skip the first-run install of requirements.txt)
 """
 import base64, csv, hashlib, html, json, os, platform, re, shlex, shutil, signal, subprocess, sys, threading, time, uuid
 import urllib.error, urllib.parse, urllib.request, webbrowser, zipfile
@@ -2516,11 +2517,63 @@ chips().then(c=>{if(!c.setup_done)openSetup()});load();setInterval(()=>load(1),5
 </script></body></html>"""
 
 
+def _req_name(line):
+    line = line.split("#", 1)[0].strip()
+    return re.split(r"[<>=!~\[; ]", line, 1)[0].strip() if line else ""
+
+
+def _req_present(name):
+    try:
+        from importlib import metadata
+        metadata.version(name)
+        return True
+    except Exception:
+        pass
+    if shutil.which(name):
+        return True
+    ub = Path.home() / ".local" / "bin" / name
+    if ub.exists():
+        return True
+    vi = f"{sys.version_info[0]}.{sys.version_info[1]}"
+    return (Path.home() / "Library" / "Python" / vi / "bin" / name).exists()
+
+
+def ensure_requirements():
+    """First run: pip-install anything in requirements.txt that is missing, then carry on.
+    Never stops ScanHub from starting; the result is remembered until requirements.txt changes."""
+    req = HERE / "requirements.txt"
+    if "--no-install" in sys.argv[1:] or os.environ.get("SCANHUB_NO_INSTALL") or not req.exists():
+        return
+    try:
+        text = req.read_text("utf-8")
+        names = [n for n in (_req_name(l) for l in text.splitlines()) if n]
+        stamp = HOME / "requirements.done"
+        digest = hashlib.sha256(text.encode()).hexdigest()
+        if stamp.exists() and stamp.read_text().strip() == digest:
+            return
+        missing = [n for n in names if not _req_present(n)]
+        if missing:
+            print(f"First run: installing missing packages from requirements.txt: {', '.join(missing)} ...")
+            cmd = [sys.executable, "-m", "pip", "install", "--disable-pip-version-check"]
+            if sys.prefix == getattr(sys, "base_prefix", sys.prefix):
+                cmd.append("--user")
+            r = subprocess.run(cmd + missing)
+            if r.returncode:
+                print(f"  pip could not install everything (exit {r.returncode}). ScanHub still starts; "
+                      "install them yourself with:  python3 -m pip install -r requirements.txt")
+            else:
+                print("  Done.")
+        stamp.write_text(digest)
+    except Exception as e:
+        print(f"  Could not check requirements.txt ({e}); continuing.")
+
+
 def main():
     if any(a in ("--version", "-v", "version") for a in sys.argv[1:]):
         print(version_line())
         return
     HOME.mkdir(parents=True, exist_ok=True)
+    ensure_requirements()
     srv, port = None, PORT
     for port in range(PORT, PORT + 20):  # first free port from PORT upward
         try:

@@ -86,3 +86,29 @@ class ExtraToolTests(unittest.TestCase):
         (d / "a.go").write_text("package main", "utf-8")
         with self.assertRaises(sh.Skip):
             sh.do_extra(J(), {"name": "p"}, {"scan": d, "bin": None, "java_input": False}, "bandit", d / "o.sarif", d)
+
+
+class RequirementsTests(unittest.TestCase):
+    def test_first_run_installs_missing_once(self):
+        import unittest.mock as um
+        calls = []
+        with tempfile.TemporaryDirectory() as d:
+            old = sh.HOME
+            sh.HOME = Path(d)
+            try:
+                with um.patch.object(sh, "_req_present", lambda n: n == "semgrep"), \
+                     um.patch.object(sh.subprocess, "run", lambda c, **k: calls.append(c) or um.Mock(returncode=0)), \
+                     um.patch.object(sys, "argv", ["scanhub.py"]):
+                    sh.ensure_requirements()
+                    sh.ensure_requirements()  # second start: nothing to do
+            finally:
+                sh.HOME = old
+        self.assertEqual(len(calls), 1)
+        self.assertIn("bandit", calls[0])
+        self.assertNotIn("semgrep", calls[0])
+
+    def test_no_install_flag(self):
+        import unittest.mock as um
+        with um.patch.object(sys, "argv", ["scanhub.py", "--no-install"]), \
+             um.patch.object(sh.subprocess, "run", side_effect=AssertionError("must not run")):
+            sh.ensure_requirements()
