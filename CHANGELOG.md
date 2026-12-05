@@ -14,6 +14,13 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.13.1] - 2026-12-06
+The Aikido API key can be entered right in the Setup widget.
+### Changed
+- Setup widget: the Aikido step now has an "Aikido API key" box and a Save key button (same key as in Settings; stored only on this computer).
+### Deploy notes
+None
+
 ## [0.13.0] - 2026-12-06
 Aikido is now in the Setup widget and in the Scan row, not only an import.
 ### Added
