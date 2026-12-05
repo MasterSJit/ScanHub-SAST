@@ -14,6 +14,17 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.10.0] - 2026-12-05
+Live log is now a terminal window showing every tool's real output.
+### Added
+- Terminal-style log window: red dot hides it (a "Show log" button brings it back), yellow minimizes to the title bar, green maximizes to full screen (Esc restores); the state is remembered.
+- Every line is tagged with the tool that printed it (prepare, semgrep, codeql, gosec ...), with its own colour; tabs filter the log per tool. Errors are red, warnings amber, findings purple, success green, commands and step headers highlighted.
+- Search box, follow / wrap toggles, text size A- / A+, Copy, Save as a file, Clear, and a status line with line / error / warning counts.
+### Changed
+- Semgrep runs with --verbose so its progress and summary appear instead of silence; tools run unbuffered and without colour codes so lines appear as they are produced; the "still working" note appears after 20 s of silence and names the tool.
+### Deploy notes
+None. A hand-edited Semgrep command is not changed (use Reset to default to get --verbose).
+
 ## [0.9.0] - 2026-12-05
 Seven more scanners in the Scan row, install-on-run, and a header that fits every screen.
 ### Added

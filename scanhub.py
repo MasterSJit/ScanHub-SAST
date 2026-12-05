@@ -244,11 +244,12 @@ class Job:
         self.proc = None
         self.logfile = None
         self.sonar_link = ""
+        self.cur = ""  # name of the step / tool that is running; tags every log line
 
     def log(self, msg, lvl="info"):
         line = f"[{time.strftime('%H:%M:%S')}] {msg}"
         with self.cond:
-            self.lines.append([lvl, line])
+            self.lines.append([lvl, line, self.cur])
             self.ver += 1
             self.cond.notify_all()
         if self.logfile:
@@ -260,6 +261,8 @@ class Job:
 
     def step(self, name, state):
         with self.cond:
+            if state == "running":
+                self.cur = name
             self.steps[name] = state
             self.ver += 1
             self.cond.notify_all()
@@ -301,7 +304,7 @@ def run_cmd(job, cmd, cwd=None):
         re.sub(r"(sonar\.(token|login|password)=).*", r"\1****", c)
     job.log("$ " + " ".join(mask(c) for c in cmd), "cmd")
     kw = dict(cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-              encoding="utf-8", errors="replace", bufsize=1)
+              encoding="utf-8", errors="replace", bufsize=1, env={**os.environ, "PYTHONUNBUFFERED": "1", "NO_COLOR": "1", "TERM": "dumb"})
     if IS_WIN:
         kw["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
     else:
@@ -317,8 +320,8 @@ def run_cmd(job, cmd, cwd=None):
         t0 = time.time()
         while not state["done"]:
             time.sleep(5)
-            if not state["done"] and time.time() - state["last"] >= 30:
-                job.log(f"... still running ({int(time.time() - t0)}s), no output yet", "warn")
+            if not state["done"] and time.time() - state["last"] >= 20:
+                job.log(f"... {Path(cmd[0]).name} is still working ({int(time.time() - t0)}s); it prints nothing while it analyses", "warn")
                 state["last"] = time.time()
     threading.Thread(target=beat, daemon=True).start()
     for line in p.stdout:
@@ -475,7 +478,7 @@ def default_cmds(prj=None):
         sonar += " -Dsonar.java.binaries={bin} {libs}"
     return {
         # --timeout/--max-target-bytes/--exclude stop huge libraries (jquery, fusioncharts, giant decompiled files) from stalling the scan
-        "semgrep": ("{semgrep} scan --metrics off --disable-version-check " + packs + " --config p/secrets" * ("p/secrets" not in packs) +
+        "semgrep": ("{semgrep} scan --verbose --metrics off --disable-version-check " + packs + " --config p/secrets" * ("p/secrets" not in packs) +
                     " --timeout 20 --timeout-threshold 3 --max-target-bytes 1000000 " + excl + " --json -o {out} ."),
         "codeql": ("# ScanHub runs the two lines below once for EVERY detected language (go, python, java, js, rust, ...) and merges the results.\n" +
                    f"{{codeql}} database create {{db}} --language={cq_lang} --source-root {{scan}} --overwrite{cq_mode}\n"
@@ -1370,6 +1373,7 @@ def pipeline(pid, sel, report_only, opts=None):
         job.log(f"Unexpected error: {e}", "err")
     finally:
         job.running = False
+        job.cur = ""
         with LOCK:
             prj["last"] = {"time": time.strftime("%Y-%m-%d %H:%M"), "steps": dict(job.steps)}
         save_projects()
@@ -2216,6 +2220,20 @@ main>.card:last-child{flex:1;min-height:340px}
 .pill.failed{background:var(--badbg);color:var(--bad);border-color:transparent}.pill.failed::before{content:"✕"}.pill.skipped::before{content:"–"}
 @keyframes spin{to{transform:rotate(360deg)}}@keyframes pulse{50%{opacity:.35}}@keyframes pop{from{opacity:0;transform:scale(.85)}to{opacity:1;transform:none}}
 #log,#slog,#ulog{flex:1;min-height:260px;max-height:62vh;background:var(--log);color:var(--logt);border:1px solid var(--line);border-radius:12px;padding:12px 14px;overflow:auto;font:12px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-all}
+.term{border:1px solid var(--line);border-radius:12px;background:var(--log);overflow:hidden;margin-top:8px}
+.term.max{position:fixed;inset:10px;z-index:40;margin:0;display:flex;flex-direction:column;box-shadow:0 20px 80px #000a}.term.max #log{max-height:none;flex:1}
+.term.hid{display:none}.term.min #log,.term.min .tstat{display:none}
+.tbar{display:flex;align-items:center;gap:8px;padding:7px 10px;background:#0002;border-bottom:1px solid var(--line);flex-wrap:wrap;font-size:12px;color:var(--logt)}
+.dots{display:flex;gap:6px}.dots i{width:12px;height:12px;border-radius:50%;cursor:pointer;display:block}.dots .r{background:#ff5f57}.dots .y{background:#febc2e}.dots .g{background:#28c840}.dots i:hover{filter:brightness(1.25)}
+.tbar b{font-weight:600}.tbar .tabs{display:flex;gap:4px;flex-wrap:wrap}.tbar button,.tbar input[type=search]{padding:2px 8px;font-size:12px;border-radius:6px;background:#0003;color:var(--logt);border:1px solid var(--line)}
+.tbar button.on{background:var(--a1);color:#fff}.tbar .sp2{flex:1}.tbar label{margin:0;color:var(--logt);font-size:12px}.tbar input[type=search]{width:130px}
+#log{border:0;border-radius:0;min-height:260px}#log.nowrap{white-space:pre;word-break:normal}
+.ln{padding:0 2px;border-left:3px solid transparent}.ln .tg{display:inline-block;min-width:68px;margin-right:8px;padding:0 6px;border:1px solid;border-radius:5px;font-size:10.5px;text-align:center;text-transform:uppercase;letter-spacing:.04em;white-space:nowrap}
+.ln.l-cmd{background:#38bdf81a;border-left-color:#38bdf8;font-weight:600}.ln.l-step{background:#6366f126;border-left-color:#818cf8;padding:2px 6px;margin:8px 0 4px;border-radius:4px}
+.ln.k-err,.ln.l-err{background:#ef44441f;border-left-color:#ef4444;color:#fca5a5}.ln.k-warn,.ln.l-warn{background:#f59e0b1a;border-left-color:#f59e0b;color:#fcd34d}
+.ln.k-hit{border-left-color:#a78bfa;color:#ddd6fe}.ln.k-ok{border-left-color:#22c55e;color:#86efac}.ln.l-out{color:var(--logt)}
+.tstat{display:flex;gap:14px;padding:5px 12px;font-size:11px;color:var(--logt);border-top:1px solid var(--line);background:#0002}#showlog{position:fixed;right:16px;bottom:16px;z-index:30;display:none;box-shadow:0 6px 24px #0006}
+#log:empty::before{content:"No output yet. Press Run scan: every line each tool prints shows here, tagged and coloured per tool.";color:#64748b}
 #log>div,#slog>div,#ulog>div{animation:fadein .25s ease both}@keyframes fadein{from{opacity:0;transform:translateX(-4px)}to{opacity:1;transform:none}}
 .l-err{color:var(--bad)}.l-warn{color:var(--warn)}.l-step{color:var(--info);font-weight:700;margin-top:6px}.l-cmd{color:var(--code)}
 ::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-thumb{background:var(--line2);border-radius:10px;border:2px solid transparent;background-clip:content-box}::-webkit-scrollbar-thumb:hover{background:var(--muted);background-clip:content-box;border:2px solid transparent}
@@ -2368,15 +2386,42 @@ function show(id){
     h('div',{class:'row'},...ALLT.map(k=>cb(k,k=='semgrep'||k=='codeql'||k=='sonarqube')),h('button',{id:'run',onclick:()=>run(id,false)},'▶ Run scan'),h('button',{id:'rep',class:'g',onclick:()=>openExport(id)},'Export report…'),h('button',{id:'stop',class:'r',onclick:()=>api('/api/cancel',{id})},'Stop')),
     cmdPanel(id)),
   h('section',{class:'card'},h('div',{id:'steps',class:'row'}),h('div',{id:'files',class:'row'}),
-    h('div',{class:'row'},h('h3',{},'Live log'),h('label',{style:'margin:0'},h('input',{type:'checkbox',checked:'',onchange:e=>follow=e.target.checked}),' follow'),h('button',{class:'g',onclick:()=>$('#log').replaceChildren()},'Clear')),
-    h('div',{id:'log'})));
-  setStatus(p.snap);n=0;connect(id)}
+    termBox()));
+  setStatus(p.snap);n=0;LOG=[];LF='all';LQ='';LTAGS=new Set();connect(id)}
+
+let LOG=[],LF='all',LQ='',LTAGS=new Set();
+const TCOL={prepare:'#94a3b8',semgrep:'#38bdf8',codeql:'#4ade80',sonarqube:'#fbbf24',snyk:'#c084fc',bearer:'#f472b6',report:'#2dd4bf'};
+const tcol=t=>TCOL[t]||('hsl('+([...t].reduce((a,c)=>a+c.charCodeAt(0)*7,0)%360)+',70%,65%)');
+function kcls(lv,t){if(lv!=='out'&&lv!=='info')return '';if(/\b(error|fail(ed|ure)?|exception|traceback|fatal|denied|cannot)\b/i.test(t))return ' k-err';if(/\bwarn(ing)?\b/i.test(t))return ' k-warn';if(/\b(finding|vulnerab\w*|issues?)\b/i.test(t))return ' k-hit';if(/\b(done|finished|success\w*|completed?|✓)\b/i.test(t))return ' k-ok';return ''}
+function lineEl(r){const d=h('div',{class:'ln l-'+r[0]+kcls(r[0],r[1])});if(r[2]){const b=h('span',{class:'tg'},r[2]);b.style.color=b.style.borderColor=tcol(r[2]);d.append(b)}const t=h('span',{});t.textContent=r[1];d.append(t);return d}
+const lmatch=r=>(LF==='all'||r[2]===LF)&&(!LQ||r[1].toLowerCase().includes(LQ));
+function ltabs(){const t=$('#ttabs');if(!t)return;t.replaceChildren(...['all',...LTAGS].map(k=>{const b=h('button',{class:LF===k?'on':'',onclick:()=>{LF=k;ltabs();lredraw()}},k);if(k!=='all')b.style.borderColor=tcol(k);return b}))}
+function lredraw(){const L=$('#log');if(!L)return;L.replaceChildren(...LOG.filter(lmatch).slice(-4000).map(lineEl));if(follow)L.scrollTop=L.scrollHeight;lstat()}
+function lstat(){const e=$('#tstat');if(!e)return;const er=LOG.filter(r=>r[0]==='err'||kcls(r[0],r[1])===' k-err').length,w=LOG.filter(r=>r[0]==='warn'||kcls(r[0],r[1])===' k-warn').length;e.textContent=LOG.length+' lines  |  '+er+' errors  |  '+w+' warnings'+(LF!=='all'?'  |  showing: '+LF:'')}
+function tstate(c){const T=$('#term');if(!T)return;T.classList.remove(c==='min'?'max':'min');T.classList.toggle(c);try{localStorage.setItem('sh-term',['min','max','hid'].find(x=>T.classList.contains(x))||'')}catch(e){}$('#showlog').style.display=T.classList.contains('hid')?'block':'none'}
+function termBox(){
+  if(!$('#showlog'))document.body.append(h('button',{id:'showlog',onclick:()=>{$('#term').classList.remove('hid');$('#showlog').style.display='none'}},'▣ Show log'));
+  const T=h('div',{id:'term',class:'term'},
+    h('div',{class:'tbar'},h('span',{class:'dots'},h('i',{class:'r',title:'Hide the log (button bottom-right brings it back)',onclick:()=>tstate('hid')}),h('i',{class:'y',title:'Minimize / restore',onclick:()=>tstate('min')}),h('i',{class:'g',title:'Maximize / restore (Esc)',onclick:()=>tstate('max')})),
+      h('b',{},'live log'),h('span',{class:'tabs',id:'ttabs'}),h('span',{class:'sp2'}),
+      h('input',{type:'search',placeholder:'search...',oninput:e=>{LQ=e.target.value.toLowerCase();lredraw()}}),
+      h('label',{},h('input',{type:'checkbox',checked:'',onchange:e=>follow=e.target.checked}),' follow'),
+      h('label',{},h('input',{type:'checkbox',checked:'',onchange:e=>$('#log').classList.toggle('nowrap',!e.target.checked)}),' wrap'),
+      h('button',{title:'Smaller text',onclick:()=>{const L=$('#log');L.style.fontSize=(parseFloat(getComputedStyle(L).fontSize)-1)+'px'}},'A-'),
+      h('button',{title:'Larger text',onclick:()=>{const L=$('#log');L.style.fontSize=(parseFloat(getComputedStyle(L).fontSize)+1)+'px'}},'A+'),
+      h('button',{onclick:()=>navigator.clipboard.writeText(LOG.filter(lmatch).map(r=>(r[2]?'['+r[2]+'] ':'')+r[1]).join('\n'))},'Copy'),
+      h('button',{onclick:()=>{const a=h('a',{href:URL.createObjectURL(new Blob([LOG.map(r=>(r[2]?'['+r[2]+'] ':'')+r[1]).join('\n')],{type:'text/plain'})),download:'scanhub-log.txt'});a.click()}},'Save'),
+      h('button',{onclick:()=>{LOG=[];LTAGS=new Set();LF='all';ltabs();lredraw()}},'Clear')),
+    h('div',{id:'log'}),h('div',{class:'tstat'},h('span',{id:'tstat'},'')));
+  try{const st=localStorage.getItem('sh-term');if(st)T.classList.add(st);if(st==='hid')setTimeout(()=>{$('#showlog').style.display='block'},0)}catch(e){}
+  setTimeout(()=>{ltabs();lstat()},0);return T}
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){const T=$('#term');if(T&&T.classList.contains('max'))tstate('max')}});
 
 function connect(id){
   if(es)es.close();es=new EventSource('/api/logs?id='+id+'&from='+n);
   es.addEventListener('log',e=>{const L=$('#log');if(!L)return;const rows=JSON.parse(e.data);n+=rows.length;
-    rows.forEach(([lv,t])=>{if(t==='')return;const d=h('div',{class:'l-'+lv});d.textContent=t;L.append(d)});
-    while(L.childElementCount>5000)L.firstChild.remove();if(follow)L.scrollTop=L.scrollHeight});
+    let newTag=false;rows.forEach(r=>{if(r[1]==='')return;LOG.push(r);if(r[2]&&!LTAGS.has(r[2])){LTAGS.add(r[2]);newTag=true}if(lmatch(r))L.append(lineEl(r))});
+    if(LOG.length>20000)LOG=LOG.slice(-15000);while(L.childElementCount>5000)L.firstChild.remove();if(newTag)ltabs();lstat();if(follow)L.scrollTop=L.scrollHeight});
   es.addEventListener('status',e=>{if(cur==id)setStatus(JSON.parse(e.data))});
   es.onerror=()=>{es.close();setTimeout(()=>cur==id&&connect(id),2000)}}
 
