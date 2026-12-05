@@ -293,12 +293,12 @@ def get_job(pid):
         return JOBS[pid]
 
 
-def kill_tree(p):
+def kill_tree(p, force=False):
     try:
         if IS_WIN:
             subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True)
         else:
-            os.killpg(os.getpgid(p.pid), signal.SIGTERM)
+            os.killpg(os.getpgid(p.pid), signal.SIGKILL if force else signal.SIGTERM)
     except Exception:
         pass
 
@@ -2071,6 +2071,9 @@ class H(BaseHTTPRequestHandler):
             b = self.body_json()
             if u.path == "/api/pick":
                 return self.send({"path": pick_folder()})
+            if u.path == "/api/restart":
+                threading.Thread(target=restart_self, daemon=True).start()
+                return self.send({"ok": True})
             if u.path == "/api/config":
                 for k in DEFAULT_CFG:
                     if k in b and (k not in ("sonar_token", "aikido_key") or b[k]):
@@ -2173,6 +2176,12 @@ class H(BaseHTTPRequestHandler):
                 d = str(Path(prj["dest"]))
                 cmd = ["open", d] if OSNAME == "mac" else ["explorer", d] if OSNAME == "windows" else ["xdg-open", d]
                 subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return self.send({"ok": True})
+            if u.path == "/api/kill":
+                job.cancel = True
+                if job.proc:
+                    kill_tree(job.proc, force=True)
+                job.log("KILLED: the running tool was stopped forcefully.", "err")
                 return self.send({"ok": True})
             if u.path == "/api/cancel":
                 job.cancel = True
@@ -2302,6 +2311,8 @@ main>.card:last-child{flex:1;min-height:340px}
 .term{position:fixed;left:0;right:0;bottom:0;height:var(--th,280px);z-index:25;display:flex;flex-direction:column;background:var(--log);border-top:2px solid var(--a1);box-shadow:0 -10px 40px #0004}
 .term #log{flex:1;min-height:0;max-height:none;border-radius:0}.term.max{height:calc(100vh - 56px)}.term.hid{display:none}
 .term.min{height:auto}.term.min #log,.term.min .tstat,.term.min .rsz{display:none}
+.term:focus{outline:none}.term:focus-within .tbar{box-shadow:inset 0 -2px 0 var(--a1)}
+#khelp{position:absolute;z-index:6;left:50%;top:50%;transform:translate(-50%,-50%);max-height:90%;overflow:auto;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 18px;box-shadow:0 12px 40px #0008;font-size:13px}#khelp td{padding:2px 12px 2px 0}#khelp kbd{background:var(--bg);border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;padding:0 6px;font:12px ui-monospace,Menlo,monospace}
 .jump{position:absolute;right:22px;bottom:34px;z-index:3;padding:5px 12px;border-radius:999px;font-size:12px;box-shadow:0 4px 16px #0006}.term.min .jump{display:none!important}
 .rsz{position:absolute;left:0;right:0;top:-6px;height:10px;cursor:ns-resize;z-index:2}.rsz:hover,.rsz.drag{background:linear-gradient(transparent,var(--a1) 45%,transparent)}
 body.docked .wrap{min-height:0}
@@ -2490,7 +2501,7 @@ function ensureTerm(){if(!$('#term'))document.body.append(termBox());pad()}
 window.addEventListener('resize',pad);
 function termBox(){
   if(!$('#showlog'))document.body.append(h('button',{id:'showlog',onclick:()=>{$('#term').classList.remove('hid');$('#showlog').style.display='none'}},'▣ Show log'));
-  const T=h('div',{id:'term',class:'term'},
+  const T=h('div',{id:'term',class:'term',tabindex:'0'},
     h('div',{class:'tbar'},h('span',{class:'dots'},h('i',{class:'r',title:'Hide the log (button bottom-right brings it back)',onclick:()=>tstate('hid')}),h('i',{class:'y',title:'Minimize / restore',onclick:()=>tstate('min')}),h('i',{class:'g',title:'Maximize / restore (Esc)',onclick:()=>tstate('max')})),
       h('b',{},'live log'),h('span',{class:'tabs',id:'ttabs'}),h('span',{class:'sp2'}),
       h('input',{type:'search',placeholder:'search...',oninput:e=>{LQ=e.target.value.toLowerCase();lredraw()}}),
@@ -2501,7 +2512,8 @@ function termBox(){
       h('button',{onclick:()=>navigator.clipboard.writeText(LOG.filter(lmatch).map(r=>(r[2]?'['+r[2]+'] ':'')+r[1]).join('\n'))},'Copy'),
       h('button',{onclick:()=>{const a=h('a',{href:URL.createObjectURL(new Blob([LOG.map(r=>(r[2]?'['+r[2]+'] ':'')+r[1]).join('\n')],{type:'text/plain'})),download:'scanhub-log.txt'});a.click()}},'Save'),
       h('button',{onclick:()=>{LOG=[];LTAGS=new Set();LF='all';ltabs();lredraw()}},'Clear')),
-    h('div',{id:'log'}),h('button',{id:'jump',class:'jump',style:'display:none',onclick:()=>{follow=true;const L=$('#log');L.scrollTop=L.scrollHeight;sfol()}},'↓ Latest'),h('div',{class:'tstat'},h('span',{id:'tstat'},'dock: drag the top edge to resize')));
+    h('div',{id:'log'}),h('button',{id:'jump',class:'jump',style:'display:none',onclick:()=>{follow=true;const L=$('#log');L.scrollTop=L.scrollHeight;sfol()}},'↓ Latest'),h('div',{class:'tstat'},h('span',{id:'tstat'},'drag the top edge to resize  -  click the log, then press ? for keyboard shortcuts')));
+  T.addEventListener('keydown',tkey);
   const LG=T.querySelector('#log');LG.onscroll=()=>{const near=LG.scrollHeight-LG.scrollTop-LG.clientHeight<30;if(near!==follow){follow=near;sfol()}};
   const rz=h('div',{class:'rsz',title:'Drag to resize'});T.prepend(rz);
   try{const hh=localStorage.getItem('sh-term-h');if(hh)T.style.setProperty('--th',hh+'px')}catch(e){}
@@ -2512,6 +2524,37 @@ function termBox(){
   try{const st=localStorage.getItem('sh-term');if(st)T.classList.add(st);if(st==='hid')setTimeout(()=>{$('#showlog').style.display='block'},0)}catch(e){}
   setTimeout(()=>{ltabs();lstat();pad()},0);return T}
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){const T=$('#term');if(T&&T.classList.contains('max'))tstate('max')}});
+const KEYS=[['s','Stop the scan (graceful)'],['Shift+K','Kill the running tool forcefully'],['r','Run scan (ticked tools)'],['g','Regenerate the combined report'],['Shift+R','Restart ScanHub (stops running scans)'],
+ ['f','Follow on / off'],['End','Jump to the latest line'],['Home','Jump to the top'],['/','Search the log'],['c','Clear the log'],['w','Wrap lines on / off'],['+  -','Bigger / smaller text'],
+ ['y','Copy the log'],['v','Save the log to a file'],['0 - 9','Tab: 0 = all, 1... = a tool'],['m','Maximize / restore'],['n','Minimize / restore'],['h','Hide the log'],['?','This help']];
+function tnote(t){const e=$('#tstat');if(!e)return;e.textContent=t;clearTimeout(tnote.t);tnote.t=setTimeout(()=>e.textContent='drag the top edge to resize  -  click the log, then press ? for keyboard shortcuts',4000)}
+function khelp(){let H=$('#khelp');if(H){H.remove();return}H=h('div',{id:'khelp',onclick:()=>H.remove()},h('b',{},'Log keyboard shortcuts (click the log first)'),h('table',{},...KEYS.map(k=>h('tr',{},h('td',{},h('kbd',{},k[0])),h('td',{},k[1])))),h('small',{},'click or press ? / Esc to close'));$('#term').append(H)}
+async function tkey(e){
+  if(e.metaKey||e.ctrlKey||e.altKey)return;const tg=(e.target.tagName||'');
+  if(/INPUT|TEXTAREA|SELECT/.test(tg)){if(e.key==='Escape'){e.target.blur();$('#term').focus()}return}
+  const k=e.key,L=$('#log'),need=()=>{if(cur==null){tnote('open a project first');return false}return true};let used=true;
+  try{
+  if(k==='?'){khelp()}else if(k==='Escape'){$('#khelp')&&$('#khelp').remove()}
+  else if(k==='s'){if(need()){await api('/api/cancel',{id:cur});tnote('stop requested')}}
+  else if(k==='K'){if(need()){await api('/api/kill',{id:cur});tnote('killed')}}
+  else if(k==='r'){if(need()){if($('#run')&&$('#run').disabled)tnote('a scan is already running (s = stop)');else{await run(cur,false);tnote('scan started')}}}
+  else if(k==='g'){if(need()){await api('/api/run',{id:cur,steps:[],report_only:true});tnote('regenerating the report')}}
+  else if(k==='R'){if(confirm('Restart ScanHub now?\nAny running scan is stopped, the page reconnects by itself.')){await api('/api/restart',{});tnote('restarting ...');setTimeout(()=>location.reload(),4000)}}
+  else if(k==='f'){follow=!follow;if(follow)L.scrollTop=L.scrollHeight;sfol();tnote('follow '+(follow?'on':'off'))}
+  else if(k==='End'){follow=true;L.scrollTop=L.scrollHeight;sfol()}
+  else if(k==='Home'){L.scrollTop=0}
+  else if(k==='/'){const i=$('#term input[type=search]');i&&i.focus()}
+  else if(k==='c'){LOG=[];LTAGS=new Set();LF='all';ltabs();lredraw()}
+  else if(k==='w'){L.classList.toggle('nowrap');tnote('wrap '+(L.classList.contains('nowrap')?'off':'on'))}
+  else if(k==='+'||k==='='){L.style.fontSize=(parseFloat(getComputedStyle(L).fontSize)+1)+'px'}
+  else if(k==='-'){L.style.fontSize=(parseFloat(getComputedStyle(L).fontSize)-1)+'px'}
+  else if(k==='y'){navigator.clipboard.writeText(LOG.filter(lmatch).map(r=>(r[2]?'['+r[2]+'] ':'')+r[1]).join('\n'));tnote('log copied')}
+  else if(k==='v'){h('a',{href:URL.createObjectURL(new Blob([LOG.map(r=>(r[2]?'['+r[2]+'] ':'')+r[1]).join('\n')],{type:'text/plain'})),download:'scanhub-log.txt'}).click()}
+  else if(k==='m'){tstate('max')}else if(k==='n'){tstate('min')}else if(k==='h'){tstate('hid')}
+  else if(/^[0-9]$/.test(k)){const t=['all',...LTAGS][+k];if(t){LF=t;ltabs();lredraw()}}
+  else used=false;
+  }catch(err){tnote('failed: '+(err.message||err))}
+  if(used)e.preventDefault()}
 
 function connect(id){
   if(es)es.close();es=new EventSource('/api/logs?id='+id+'&from='+n);
