@@ -14,6 +14,14 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.10.2] - 2026-12-05
+The report shows each finding's full message and keeps its top bars fixed while you scroll.
+### Changed
+- Report: the message on each finding row now wraps and shows in full instead of being cut with "...".
+- Report: the title/buttons header and the search/filter bar stay fixed at the top; only the findings list scrolls.
+### Deploy notes
+None
+
 ## [0.10.1] - 2026-12-05
 The log is now a docked panel fixed to the bottom of the window.
 ### Changed

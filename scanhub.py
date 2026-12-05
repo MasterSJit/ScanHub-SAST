@@ -1184,7 +1184,7 @@ REPORT_HTML = r'''<!doctype html><html lang=en data-theme=light><head><meta char
 :root{--bg:#f5f7fb;--card:#fff;--tx:#1b2330;--mu:#667085;--bd:#e3e8ef;--ac:#4f46e5;--code:#0f172a;--codetx:#e2e8f0;--hit:#7f1d1d55}
 html[data-theme=dark]{--bg:#0b1020;--card:#131a2e;--tx:#e6ebf5;--mu:#93a0b8;--bd:#243049;--ac:#818cf8;--code:#070b17;--codetx:#dbe4f3;--hit:#ef444455}
 *{box-sizing:border-box}body{margin:0;font:14px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;background:var(--bg);color:var(--tx)}
-header{padding:22px 28px 8px}h1{margin:0;font-size:22px}small,.mu{color:var(--mu)}main{padding:0 28px 60px;max-width:1500px;margin:auto}
+header{padding:10px 28px;position:sticky;top:0;z-index:20;background:var(--bg);border-bottom:1px solid var(--bd);display:flex;align-items:center;gap:14px;flex-wrap:wrap}header .bar{margin:0;margin-left:auto}h1{margin:0;font-size:20px}.fbar{position:sticky;top:var(--hh,56px);z-index:15;background:var(--bg);padding:8px 0;margin:8px 0;border-bottom:1px solid var(--bd)}small,.mu{color:var(--mu)}main{padding:0 28px 60px;max-width:1500px;margin:auto}
 .bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0}
 button,select,input{font:inherit;color:inherit}button{background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:6px 12px;cursor:pointer}
 button:hover{border-color:var(--ac)}button.p{background:var(--ac);color:#fff;border-color:var(--ac)}button.on{background:var(--ac);color:#fff;border-color:var(--ac)}
@@ -1202,7 +1202,7 @@ input[type=search],input[type=number],select{background:var(--card);border:1px s
 .row{background:var(--card);border:1px solid var(--bd);border-radius:10px;margin:6px 0;overflow:hidden}.row.open{border-color:var(--ac)}
 .hd{display:flex;gap:10px;align-items:center;padding:9px 12px;cursor:pointer;flex-wrap:wrap}.hd:hover{background:var(--bg)}
 .chev{transition:transform .15s;color:var(--mu)}.row.open .chev{transform:rotate(90deg)}
-.fl{font:13px ui-monospace,Menlo,monospace;font-weight:600}.ms{color:var(--mu);flex:1;min-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fl{font:13px ui-monospace,Menlo,monospace;font-weight:600}.ms{color:var(--mu);flex:1 1 320px;min-width:200px;white-space:normal;overflow-wrap:anywhere}
 .bd{display:none;padding:4px 14px 14px;border-top:1px solid var(--bd)}.row.open .bd{display:block}
 pre.code{background:var(--code);color:var(--codetx);border-radius:8px;padding:8px 0;overflow:auto;font:12.5px/1.55 ui-monospace,Menlo,monospace;margin:8px 0}
 .ln{display:flex}.ln.hit{background:var(--hit)}.ln span:first-child{width:52px;flex:none;text-align:right;padding-right:12px;color:#64748b;user-select:none}.ln span:last-child{white-space:pre;padding-right:12px}
@@ -1224,7 +1224,7 @@ a{color:var(--ac)}.act{display:flex;gap:8px;flex-wrap:wrap;align-items:center;ma
 <div class=box><h3>Most affected files</h3><div id=c_file></div></div><div class=box><h3>Tool overlap (shared findings)</h3><div id=c_ov></div></div></div>
 <div class=box><h3>Compare these tools (tick / untick, results update)</h3><div class="bar tc" id=tools></div>
 <div class=bar><span class=mu>Same finding when in the same file and within</span><input id=tol type=number min=0 max=50 style="width:70px"><span class=mu>lines (and matching CWE when both tools give one)</span></div></div>
-<div class=bar style="margin-top:14px"><input id=q type=search placeholder="Search file, rule, message ...  ( / )">
+<div class="bar fbar"><input id=q type=search placeholder="Search file, rule, message ...  ( / )">
 <span id=cats></span><span id=sevs></span>
 <select id=stf><option value="">Any status</option><option>Open</option><option>Confirmed</option><option>False positive</option><option>Fixed</option><option>Accepted risk</option></select>
 <select id=sort><option value=sev>Sort: severity</option><option value=file>Sort: file</option><option value=tools>Sort: most tools</option></select>
@@ -1234,6 +1234,7 @@ a{color:var(--ac)}.act{display:flex;gap:8px;flex-wrap:wrap;align-items:center;ma
 <div class=modal id=md><div class=dlg id=mdc></div></div>
 <script type="application/json" id=data>__DATA__</script>
 <script>
+function sh(){document.documentElement.style.setProperty('--hh',document.querySelector('header').offsetHeight+'px')}addEventListener('resize',sh);addEventListener('load',sh);sh();
 const D=JSON.parse(document.getElementById('data').textContent),$=s=>document.querySelector(s),SEV=['Critical','High','Medium','Low','Info'],RK={Critical:0,High:1,Medium:2,Low:3,Info:4};
 const SC={Critical:'#7c3aed',High:'#dc2626',Medium:'#d97706',Low:'#2563eb',Info:'#64748b'},TC={Semgrep:'#0ea5e9',CodeQL:'#16a34a',SonarQube:'#f59e0b',Snyk:'#a855f7',Bearer:'#ec4899',Aikido:'#14b8a6'};
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
