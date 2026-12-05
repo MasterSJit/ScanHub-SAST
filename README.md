@@ -12,6 +12,8 @@ python scanhub.py --no-install   (skip the first-run install below)
 
 Opens http://127.0.0.1:8765 (local only).
 
+Keys in that terminal (no Enter needed): `s` stop scans, `k` kill them forcefully, `l` list projects, `r` restart ScanHub, `o` open the browser, `u` check for update, `q` quit, `?` help.
+
 Full feature list: [FEATURES.md](FEATURES.md).
 
 ## Requirements
