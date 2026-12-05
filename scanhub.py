@@ -895,15 +895,22 @@ def parse_aikido(path, base):
             if isinstance(f, dict):
                 f = pick(f, "path", "name")
             if f and isinstance(f, str):
-                sev = pick(o, "severity", "severity_level", "level")
-                if isinstance(sev, (int, float)):
-                    sev = "critical" if sev >= 9 else "high" if sev >= 7 else "medium" if sev >= 4 else "low"
+                sev = pick(o, "aikido_severity", "severity", "severity_level", "level")
+                if isinstance(sev, str) and sev.strip().replace(".", "", 1).isdigit():
+                    sev = float(sev)
+                if isinstance(sev, (int, float)):  # Aikido scores run 0-100; plain 0-10 scores are also handled
+                    sc = sev / 10 if sev > 10 else sev
+                    sev = "critical" if sc >= 9 else "high" if sc >= 7 else "medium" if sc >= 4 else "low"
                 cw = set()
                 for c in re.findall(r"(\d{2,4})", str(pick(o, "cwe", "cwe_id", "cwes"))):
                     cw.add(int(c))
+                if str(o.get("type", "")).lower() in ("leaked_secret", "secret", "secrets"):
+                    cw.add(798)  # hard-coded credentials
+                ttl, dsc = str(pick(o, "title", "message", "summary", "name")), str(pick(o, "description"))
                 out.append(mk("Aikido", str(pick(o, "rule", "rule_id", "ruleId", "type", "kind", "issue_type", "name")), f,
                               pick(o, "line", "start_line", "startLine", "line_number", "row") or 0, sevmap.get(str(sev).lower(), "Medium"),
-                              str(pick(o, "title", "message", "description", "summary", "name")), cw, base, str(pick(o, "url", "link", "help_url"))))
+                              (ttl + (" - " + dsc[:300] if dsc and dsc not in ttl else "")) or dsc, cw, base,
+                              str(pick(o, "background_info_url", "url", "link", "help_url")), str(pick(o, "remediation", "fix", "recommendation"))))
                 return
             for v in o.values():
                 walk(v)
@@ -2419,7 +2426,20 @@ const XT=['aikido','bandit','gosec','brakeman','spotbugs','psalm','phpstan','php
 const REL={aikido:[],bandit:['python'],gosec:['go'],brakeman:['ruby'],spotbugs:['java-kotlin'],psalm:['php'],phpstan:['php'],phpcs:['php']};
 const STEPS=['prepare',...ALLT,'report'];
 
-async function load(keep){P=await api('/api/projects');renderList();if(cur&&!P.find(p=>p.snap.id==cur))cur=null;if(!keep)show(cur)}
+const SC={get(){try{return JSON.parse(localStorage.getItem('sh-scroll')||'{}')}catch(e){return{}}},set(o){try{localStorage.setItem('sh-scroll',JSON.stringify(o))}catch(e){}}};
+let RS=null,svT=null,HOLD=false;
+const A0=+(localStorage.getItem('sh-aside')||0);let ARS=A0>0,AT0=Date.now();
+(function(){const a=document.querySelector('aside');if(!a)return;['wheel','touchstart','mousedown','keydown'].forEach(e=>a.addEventListener(e,()=>{ARS=false},{passive:true}));
+const iv=setInterval(()=>{if(!ARS||Date.now()-AT0>3000){ARS=false;clearInterval(iv);return}if(a.scrollHeight>a.clientHeight)a.scrollTop=A0},80);
+a.addEventListener('scroll',()=>{if(ARS)return;clearTimeout(a._t);a._t=setTimeout(()=>{try{localStorage.setItem('sh-aside',a.scrollTop)}catch(e){}},120)});
+addEventListener('pagehide',()=>{if(!ARS)try{localStorage.setItem('sh-aside',a.scrollTop)}catch(e){}})})();
+function svScroll(now){clearTimeout(svT);const go=()=>{if(RS||HOLD)return;const o=SC.get(),a=document.querySelector('aside'),m=$('#main'),L=$('#log');if(cur&&m)o[cur]={main:m.scrollTop,log:L?L.scrollTop:0,bottom:follow};SC.set(o)};now?go():svT=setTimeout(go,150)}
+function rsPrep(id){const o=SC.get()[id];RS=o?{id,main:o.main||0,log:o.log||0,bottom:o.bottom!==false,t0:Date.now(),mainDone:false,logDone:false}:null;if(RS&&!RS.bottom){follow=false;sfol()}}
+setInterval(()=>{if(!RS)return;if(RS.id!=cur){RS=null;return}const m=$('#main'),L=$('#log'),late=Date.now()-RS.t0>2500;
+  if(!RS.mainDone&&m){m.scrollTop=RS.main;if(Math.abs(m.scrollTop-RS.main)<3||late)RS.mainDone=true}
+  if(!RS.logDone&&L){if(RS.bottom)RS.logDone=true;else{L.scrollTop=RS.log;if(Math.abs(L.scrollTop-RS.log)<3||late)RS.logDone=true}}
+  if(RS.mainDone&&RS.logDone)RS=null},120);
+async function load(keep){P=await api('/api/projects');renderList();if(cur&&!P.find(p=>p.snap.id==cur))cur=null;if(!keep){let sv=null;try{sv=sessionStorage.getItem('sh-cur')}catch(e){}show(cur||(sv&&P.find(p=>p.snap.id==sv)?sv:null))}}
 function renderList(){const l=$('#list');l.replaceChildren(...P.map(p=>h('div',{class:'proj'+(p.snap.id==cur?' on':''),style:'animation-delay:'+(P.indexOf(p)*.05)+'s',onclick:()=>show(p.snap.id),title:p.name},h('span',{class:'av'},(p.name.trim()[0]||'?').toUpperCase(),h('i',{class:'dot'+(p.snap.running?' run':'')})),h('div',{class:'meta'},h('div',{class:'nm'},p.name),h('small',{},p.snap.running?'running...':(p.last?'last: '+p.last.time:'not run yet'))))))}
 async function chips(){const c=await api('/api/config');const up=c.sonar_status==='UP';
   const ent=Object.entries(c.found),have=ent.filter(e=>e[1]).length,pop=h('div',{id:'toolpop'},...ent.map(([k,v])=>h('span',{class:'chip'+(v?'':' no'),title:v||'not installed - it installs when a scan needs it, or from Setup'},k+(v?' ✓':' ✗'))));
@@ -2477,7 +2497,7 @@ async function doExport(){const tools=[...document.querySelectorAll('#xFiles inp
 async function closeSetup(){if(sES){sES.close();sES=null}$('#dSetup').close();await api('/api/config',{setup_done:'1'});chips()}
 
 function show(id){
-  cur=id;renderList();if(es){es.close();es=null}
+  if(cur!=null)svScroll(true);cur=id;try{id?sessionStorage.setItem('sh-cur',id):sessionStorage.removeItem('sh-cur')}catch(e){}renderList();if(es){es.close();es=null}
   const m=$('#main');const p=P.find(x=>x.snap.id==id);
   if(!p){m.replaceChildren(P.length?h('div',{class:'empty'},h('div',{class:'big'},'⌁'),h('h2',{},'Select a project'),h('p',{},'Choose a project from the list on the left to see its sources, scan options and reports - or create a new one.'),h('button',{onclick:openNew},'+ New project')):h('div',{class:'empty'},h('div',{class:'big'},'⌁'),h('h2',{},'No project yet'),h('p',{},'Create a project, drop your WAR / JAR / APK and let Semgrep, CodeQL and SonarQube do the rest.'),h('button',{onclick:openNew},'+ New project')));return}
   const drop=h('div',{id:'drop'},'Drop one or more WAR / JAR / EAR / APK / ZIP files here (or click) - they are added to the sources');
@@ -2506,7 +2526,7 @@ function show(id){
     cmdPanel(id)),
   h('section',{class:'card'},h('div',{id:'steps',class:'row'}),h('div',{id:'files',class:'row'}),
     ));
-  setStatus(p.snap);n=0;LOG=[];LF='all';LQ='';LTAGS=new Set();ensureTerm();ltabs();lredraw();connect(id)}
+  rsPrep(id);setStatus(p.snap);n=0;LOG=[];LF='all';LQ='';LTAGS=new Set();ensureTerm();ltabs();lredraw();connect(id)}
 
 let LOG=[],LF='all',LQ='',LTAGS=new Set();
 const TCOL={prepare:'#94a3b8',semgrep:'#38bdf8',codeql:'#4ade80',sonarqube:'#fbbf24',snyk:'#c084fc',bearer:'#f472b6',report:'#2dd4bf'};
@@ -2539,7 +2559,7 @@ function termBox(){
       h('button',{onclick:()=>{LOG=[];LTAGS=new Set();LF='all';ltabs();lredraw()}},'Clear')),
     h('div',{id:'log'}),h('button',{id:'jump',class:'jump',style:'display:none',onclick:()=>{follow=true;const L=$('#log');L.scrollTop=L.scrollHeight;sfol()}},'↓ Latest'),h('div',{class:'tstat'},h('span',{id:'tstat'},'drag the top edge to resize  -  click the log, then press ? for keyboard shortcuts')));
   T.addEventListener('keydown',tkey);
-  const LG=T.querySelector('#log');LG.onscroll=()=>{const near=LG.scrollHeight-LG.scrollTop-LG.clientHeight<30;if(near!==follow){follow=near;sfol()}};
+  const LG=T.querySelector('#log');LG.onscroll=()=>{svScroll();if(RS&&!RS.logDone)return;const near=LG.scrollHeight-LG.scrollTop-LG.clientHeight<30;if(near!==follow){follow=near;sfol()}};
   const rz=h('div',{class:'rsz',title:'Drag to resize'});T.prepend(rz);
   try{const hh=localStorage.getItem('sh-term-h');if(hh)T.style.setProperty('--th',hh+'px')}catch(e){}
   rz.onmousedown=e=>{e.preventDefault();rz.classList.add('drag');const mv=ev=>{const v=Math.max(110,Math.min(innerHeight*.85,innerHeight-ev.clientY));T.style.setProperty('--th',v+'px');pad()};
@@ -2549,9 +2569,9 @@ function termBox(){
   try{const st=localStorage.getItem('sh-term');if(st)T.classList.add(st);if(st==='hid')setTimeout(()=>{$('#showlog').style.display='block'},0)}catch(e){}
   setTimeout(()=>{ltabs();lstat();pad()},0);return T}
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){const T=$('#term');if(T&&T.classList.contains('max'))tstate('max')}});
-const KEYS=[['s','Stop the scan (graceful)'],['Shift+K','Kill the running tool forcefully'],['r','Run scan (ticked tools)'],['g','Regenerate the combined report'],['Shift+R','Restart ScanHub (stops running scans)'],
+const KEYS=[['Shift+?','This help'],['s','Stop the scan (graceful)'],['Shift+K','Kill the running tool forcefully'],['r','Run scan (ticked tools)'],['g','Regenerate the combined report'],['Shift+R','Restart ScanHub (stops running scans)'],
  ['f','Follow on / off'],['End','Jump to the latest line'],['Home','Jump to the top'],['/','Search the log'],['c','Clear the log'],['w','Wrap lines on / off'],['+  -','Bigger / smaller text'],
- ['y','Copy the log'],['v','Save the log to a file'],['0 - 9','Tab: 0 = all, 1... = a tool'],['m','Maximize / restore'],['n','Minimize / restore'],['h','Hide the log'],['?','This help']];
+ ['y','Copy the log'],['v','Save the log to a file'],['0 - 9','Tab: 0 = all, 1... = a tool'],['m','Maximize / restore'],['n','Minimize / restore'],['h','Hide the log']];
 function tnote(t){const e=$('#tstat');if(!e)return;e.textContent=t;clearTimeout(tnote.t);tnote.t=setTimeout(()=>e.textContent='drag the top edge to resize  -  click the log, then press ? for keyboard shortcuts',4000)}
 function khelp(){let H=$('#khelp');if(H){H.remove();return}H=h('div',{id:'khelp',onclick:()=>H.remove()},h('b',{},'Log keyboard shortcuts (click the log first)'),h('table',{},...KEYS.map(k=>h('tr',{},h('td',{},h('kbd',{},k[0])),h('td',{},k[1])))),h('small',{},'click or press ? / Esc to close'));$('#term').append(H)}
 async function tkey(e){
@@ -2664,6 +2684,7 @@ async function createProject(){const d=await api('/api/project',{name:$('#nName'
 
 async function openSettings(){const c=await chips();sSem.value=c.semgrep;sCq.value=c.codeql;sSc.value=c.sonar_scanner;sJx.value=c.jadx;sCfg.value=c.semgrep_configs;sUrl.value=c.sonar_url;sTok.value='';tokSet.textContent=c.sonar_token_set?'(saved)':'(not set)';sAik.value='';aikSet.textContent=c.aikido_key_set?'(saved)':'(not set)';sAikP.value=c.aikido||'';sBuild.textContent=c.build;sUpd.value=c.update_url||'';sUpdAuto.checked=c.update_auto!=='0';$('#sUpdMsg').textContent='';dSet.showModal()}
 async function saveSettings(){await api('/api/config',{semgrep:sSem.value,codeql:sCq.value,sonar_scanner:sSc.value,jadx:sJx.value,semgrep_configs:sCfg.value,sonar_url:sUrl.value,sonar_token:sTok.value,aikido_key:sAik.value,aikido:sAikP.value,update_url:sUpd.value,update_auto:sUpdAuto.checked?'1':'0'});updPoll();dSet.close();chips()}
+document.querySelector('aside').addEventListener('scroll',()=>svScroll());$('#main').addEventListener('scroll',()=>svScroll());addEventListener('pagehide',()=>svScroll(true));
 chips().then(c=>{if(!c.setup_done)openSetup()});load();setInterval(()=>load(1),5000);setInterval(chips,15000);setTimeout(updPoll,12000);setInterval(updPoll,60000);
 </script></body></html>"""
 
