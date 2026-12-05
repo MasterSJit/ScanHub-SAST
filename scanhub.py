@@ -2220,9 +2220,11 @@ main>.card:last-child{flex:1;min-height:340px}
 .pill.failed{background:var(--badbg);color:var(--bad);border-color:transparent}.pill.failed::before{content:"✕"}.pill.skipped::before{content:"–"}
 @keyframes spin{to{transform:rotate(360deg)}}@keyframes pulse{50%{opacity:.35}}@keyframes pop{from{opacity:0;transform:scale(.85)}to{opacity:1;transform:none}}
 #log,#slog,#ulog{flex:1;min-height:260px;max-height:62vh;background:var(--log);color:var(--logt);border:1px solid var(--line);border-radius:12px;padding:12px 14px;overflow:auto;font:12px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-all}
-.term{border:1px solid var(--line);border-radius:12px;background:var(--log);overflow:hidden;margin-top:8px}
-.term.max{position:fixed;inset:10px;z-index:40;margin:0;display:flex;flex-direction:column;box-shadow:0 20px 80px #000a}.term.max #log{max-height:none;flex:1}
-.term.hid{display:none}.term.min #log,.term.min .tstat{display:none}
+.term{position:fixed;left:0;right:0;bottom:0;height:var(--th,280px);z-index:25;display:flex;flex-direction:column;background:var(--log);border-top:2px solid var(--a1);box-shadow:0 -10px 40px #0004}
+.term #log{flex:1;min-height:0;max-height:none;border-radius:0}.term.max{height:calc(100vh - 56px)}.term.hid{display:none}
+.term.min{height:auto}.term.min #log,.term.min .tstat,.term.min .rsz{display:none}
+.rsz{position:absolute;left:0;right:0;top:-6px;height:10px;cursor:ns-resize;z-index:2}.rsz:hover,.rsz.drag{background:linear-gradient(transparent,var(--a1) 45%,transparent)}
+body.docked .wrap{min-height:0}
 .tbar{display:flex;align-items:center;gap:8px;padding:7px 10px;background:#0002;border-bottom:1px solid var(--line);flex-wrap:wrap;font-size:12px;color:var(--logt)}
 .dots{display:flex;gap:6px}.dots i{width:12px;height:12px;border-radius:50%;cursor:pointer;display:block}.dots .r{background:#ff5f57}.dots .y{background:#febc2e}.dots .g{background:#28c840}.dots i:hover{filter:brightness(1.25)}
 .tbar b{font-weight:600}.tbar .tabs{display:flex;gap:4px;flex-wrap:wrap}.tbar button,.tbar input[type=search]{padding:2px 8px;font-size:12px;border-radius:6px;background:#0003;color:var(--logt);border:1px solid var(--line)}
@@ -2253,7 +2255,7 @@ label{display:block;margin:12px 0 5px;color:var(--muted);font-size:12px;font-wei
 .empty .big{font-size:46px;display:inline-grid;place-items:center;width:84px;height:84px;border-radius:26px;margin-bottom:14px;color:#fff;background:linear-gradient(135deg,var(--a1),var(--a2));box-shadow:0 14px 40px var(--glow);animation:float 3.2s ease-in-out infinite}
 .empty h2{margin:0 0 6px;font-size:20px}.empty p{margin:0 0 18px;color:var(--muted)}
 @media (max-width:980px){header{flex-wrap:wrap;gap:8px;padding:8px 12px}header .sp{display:none}#ver{margin-left:auto}}
-@media (max-width:640px){header h1{display:none}#ver{display:none}header button{padding:6px 10px}.card{padding:14px}.row{gap:8px}.row>button{flex:1 1 auto}dialog{width:96vw!important;max-width:96vw;padding:14px}textarea,input[type=text]{font-size:16px}#log{max-height:50vh}}
+@media (max-width:640px){.term{--th:42vh}.term .tbar input[type=search]{width:90px}header h1{display:none}#ver{display:none}header button{padding:6px 10px}.card{padding:14px}.row{gap:8px}.row>button{flex:1 1 auto}dialog{width:96vw!important;max-width:96vw;padding:14px}textarea,input[type=text]{font-size:16px}#log{max-height:50vh}}
 @media (max-width:820px){:root[data-nav=c] aside{display:none}.wrap{flex-direction:column}aside{width:auto;position:static;height:auto;border-right:0;border-bottom:1px solid var(--line)}main{padding:14px}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
 </style></head><body>
@@ -2386,8 +2388,8 @@ function show(id){
     h('div',{class:'row'},...ALLT.map(k=>cb(k,k=='semgrep'||k=='codeql'||k=='sonarqube')),h('button',{id:'run',onclick:()=>run(id,false)},'▶ Run scan'),h('button',{id:'rep',class:'g',onclick:()=>openExport(id)},'Export report…'),h('button',{id:'stop',class:'r',onclick:()=>api('/api/cancel',{id})},'Stop')),
     cmdPanel(id)),
   h('section',{class:'card'},h('div',{id:'steps',class:'row'}),h('div',{id:'files',class:'row'}),
-    termBox()));
-  setStatus(p.snap);n=0;LOG=[];LF='all';LQ='';LTAGS=new Set();connect(id)}
+    ));
+  setStatus(p.snap);n=0;LOG=[];LF='all';LQ='';LTAGS=new Set();ensureTerm();ltabs();lredraw();connect(id)}
 
 let LOG=[],LF='all',LQ='',LTAGS=new Set();
 const TCOL={prepare:'#94a3b8',semgrep:'#38bdf8',codeql:'#4ade80',sonarqube:'#fbbf24',snyk:'#c084fc',bearer:'#f472b6',report:'#2dd4bf'};
@@ -2398,7 +2400,10 @@ const lmatch=r=>(LF==='all'||r[2]===LF)&&(!LQ||r[1].toLowerCase().includes(LQ));
 function ltabs(){const t=$('#ttabs');if(!t)return;t.replaceChildren(...['all',...LTAGS].map(k=>{const b=h('button',{class:LF===k?'on':'',onclick:()=>{LF=k;ltabs();lredraw()}},k);if(k!=='all')b.style.borderColor=tcol(k);return b}))}
 function lredraw(){const L=$('#log');if(!L)return;L.replaceChildren(...LOG.filter(lmatch).slice(-4000).map(lineEl));if(follow)L.scrollTop=L.scrollHeight;lstat()}
 function lstat(){const e=$('#tstat');if(!e)return;const er=LOG.filter(r=>r[0]==='err'||kcls(r[0],r[1])===' k-err').length,w=LOG.filter(r=>r[0]==='warn'||kcls(r[0],r[1])===' k-warn').length;e.textContent=LOG.length+' lines  |  '+er+' errors  |  '+w+' warnings'+(LF!=='all'?'  |  showing: '+LF:'')}
-function tstate(c){const T=$('#term');if(!T)return;T.classList.remove(c==='min'?'max':'min');T.classList.toggle(c);try{localStorage.setItem('sh-term',['min','max','hid'].find(x=>T.classList.contains(x))||'')}catch(e){}$('#showlog').style.display=T.classList.contains('hid')?'block':'none'}
+function pad(){const T=$('#term');document.body.style.paddingBottom=(T&&!T.classList.contains('hid')&&!T.classList.contains('max'))?(T.offsetHeight+8)+'px':'0'}
+function tstate(c){const T=$('#term');if(!T)return;if(c==='min')T.classList.remove('max');if(c==='max')T.classList.remove('min');T.classList.toggle(c);try{localStorage.setItem('sh-term',['min','max','hid'].find(x=>T.classList.contains(x))||'')}catch(e){}$('#showlog').style.display=T.classList.contains('hid')?'block':'none';pad()}
+function ensureTerm(){if(!$('#term'))document.body.append(termBox());pad()}
+window.addEventListener('resize',pad);
 function termBox(){
   if(!$('#showlog'))document.body.append(h('button',{id:'showlog',onclick:()=>{$('#term').classList.remove('hid');$('#showlog').style.display='none'}},'▣ Show log'));
   const T=h('div',{id:'term',class:'term'},
@@ -2412,9 +2417,15 @@ function termBox(){
       h('button',{onclick:()=>navigator.clipboard.writeText(LOG.filter(lmatch).map(r=>(r[2]?'['+r[2]+'] ':'')+r[1]).join('\n'))},'Copy'),
       h('button',{onclick:()=>{const a=h('a',{href:URL.createObjectURL(new Blob([LOG.map(r=>(r[2]?'['+r[2]+'] ':'')+r[1]).join('\n')],{type:'text/plain'})),download:'scanhub-log.txt'});a.click()}},'Save'),
       h('button',{onclick:()=>{LOG=[];LTAGS=new Set();LF='all';ltabs();lredraw()}},'Clear')),
-    h('div',{id:'log'}),h('div',{class:'tstat'},h('span',{id:'tstat'},'')));
+    h('div',{id:'log'}),h('div',{class:'tstat'},h('span',{id:'tstat'},'dock: drag the top edge to resize')));
+  const rz=h('div',{class:'rsz',title:'Drag to resize'});T.prepend(rz);
+  try{const hh=localStorage.getItem('sh-term-h');if(hh)T.style.setProperty('--th',hh+'px')}catch(e){}
+  rz.onmousedown=e=>{e.preventDefault();rz.classList.add('drag');const mv=ev=>{const v=Math.max(110,Math.min(innerHeight*.85,innerHeight-ev.clientY));T.style.setProperty('--th',v+'px');pad()};
+    const up=()=>{rz.classList.remove('drag');removeEventListener('mousemove',mv);removeEventListener('mouseup',up);try{localStorage.setItem('sh-term-h',Math.round(T.offsetHeight))}catch(e){}};addEventListener('mousemove',mv);addEventListener('mouseup',up)};
+  rz.ontouchstart=e=>{const mv=ev=>{const v=Math.max(110,Math.min(innerHeight*.85,innerHeight-ev.touches[0].clientY));T.style.setProperty('--th',v+'px');pad()};
+    const up=()=>{removeEventListener('touchmove',mv);removeEventListener('touchend',up)};addEventListener('touchmove',mv);addEventListener('touchend',up)};
   try{const st=localStorage.getItem('sh-term');if(st)T.classList.add(st);if(st==='hid')setTimeout(()=>{$('#showlog').style.display='block'},0)}catch(e){}
-  setTimeout(()=>{ltabs();lstat()},0);return T}
+  setTimeout(()=>{ltabs();lstat();pad()},0);return T}
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){const T=$('#term');if(T&&T.classList.contains('max'))tstate('max')}});
 
 function connect(id){

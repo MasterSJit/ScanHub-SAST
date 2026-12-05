@@ -14,6 +14,13 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.10.1] - 2026-12-05
+The log is now a docked panel fixed to the bottom of the window.
+### Changed
+- The terminal log sits in a fixed bar along the bottom of every screen (it stays while you scroll or switch projects), instead of inside the page. Drag its top edge to resize (mouse or touch; the height is remembered), yellow dot collapses it to the title bar, green dot maximizes it, red dot hides it. The page leaves room above it so nothing is covered.
+### Deploy notes
+None
+
 ## [0.10.0] - 2026-12-05
 Live log is now a terminal window showing every tool's real output.
 ### Added
