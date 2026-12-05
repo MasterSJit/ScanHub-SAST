@@ -14,6 +14,15 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.11.0] - 2026-12-06
+ScanHub installs its missing Python packages on the first run.
+### Added
+- requirements.txt (semgrep, bandit). On the first run ScanHub pip-installs whatever is missing, then starts; if pip fails it still starts and prints the manual command.
+- `--no-install` flag and `SCANHUB_NO_INSTALL=1` to skip it.
+- Release zip now includes requirements.txt.
+### Deploy notes
+None
+
 ## [0.10.4] - 2026-12-05
 A "Regenerate report" button rebuilds the combined report without scanning again.
 ### Added

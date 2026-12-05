@@ -1,0 +1,5 @@
+# ScanHub itself uses only the Python standard library.
+# These optional scanner packages are installed with pip on the first run
+# if they are missing (skip with: python3 scanhub.py --no-install).
+semgrep
+bandit
