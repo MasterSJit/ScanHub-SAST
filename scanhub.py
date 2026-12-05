@@ -1385,6 +1385,7 @@ def pipeline(pid, sel, report_only, opts=None):
         wanted = ["report"] if report_only and not rebuild else (["prepare", "report"] if report_only else ["prepare"] + [s for s in ("semgrep", "codeql", "sonarqube", "snyk", "bearer", *EXTRA) if s in sel] + ["report"])
         job.steps = {s: "pending" for s in wanted}
         job.log(f"===== Scan started: {prj['name']} ({src_label(prj)}) - ScanHub {VERSION} =====")
+        console_hint()
         if get_sources(prj):
             job.log("Detected: " + detect_profile(get_sources(prj))["label"])
         ctx = {"scan": work / "src"}
@@ -1445,6 +1446,7 @@ def pipeline(pid, sel, report_only, opts=None):
                     attempt(k, lambda k=k, v=v: do_extra(job, prj, ctx, k, dest / files[v[0]], work))
         attempt("report", lambda: build_report(prj, dest, name, files, ctx["scan"], job, opts))
         job.log("===== Finished =====" if not job.cancel else "===== Cancelled =====")
+        console_hint()
     except Exception as e:
         job.log(f"Unexpected error: {e}", "err")
     finally:
@@ -2325,6 +2327,9 @@ main>.card:last-child{flex:1;min-height:340px}
 .jump{position:absolute;right:22px;bottom:34px;z-index:3;padding:5px 12px;border-radius:999px;font-size:12px;box-shadow:0 4px 16px #0006}.term.min .jump{display:none!important}
 .rsz{position:absolute;left:0;right:0;top:-6px;height:10px;cursor:ns-resize;z-index:2}.rsz:hover,.rsz.drag{background:linear-gradient(transparent,var(--a1) 45%,transparent)}
 body.docked .wrap{min-height:0}
+body{padding-bottom:var(--dock,0px)}
+@media (min-width:821px){html,body{height:100%}body{overflow:hidden;padding-bottom:0}.wrap{height:calc(100vh - var(--hh,53px) - var(--dock,0px));min-height:0}
+ aside{position:static;top:auto;height:100%;overflow-y:auto;overscroll-behavior:contain}main{max-width:none;height:100%;overflow-y:auto;overscroll-behavior:contain}main>*{flex-shrink:0;max-width:1200px;width:100%}}
 .tbar{display:flex;align-items:center;gap:8px;padding:7px 10px;background:#0002;border-bottom:1px solid var(--line);flex-wrap:wrap;font-size:12px;color:var(--logt)}
 .dots{display:flex;gap:6px}.dots i{width:12px;height:12px;border-radius:50%;cursor:pointer;display:block}.dots .r{background:#ff5f57}.dots .y{background:#febc2e}.dots .g{background:#28c840}.dots i:hover{filter:brightness(1.25)}
 .tbar b{font-weight:600}.tbar .tabs{display:flex;gap:4px;flex-wrap:wrap}.tbar button,.tbar input[type=search]{padding:2px 8px;font-size:12px;border-radius:6px;background:#0003;color:var(--logt);border:1px solid var(--line)}
@@ -2414,7 +2419,7 @@ const XT=['aikido','bandit','gosec','brakeman','spotbugs','psalm','phpstan','php
 const REL={aikido:[],bandit:['python'],gosec:['go'],brakeman:['ruby'],spotbugs:['java-kotlin'],psalm:['php'],phpstan:['php'],phpcs:['php']};
 const STEPS=['prepare',...ALLT,'report'];
 
-async function load(keep){P=await api('/api/projects');renderList();if(cur&&!P.find(p=>p.snap.id==cur))cur=null;if(!keep)show(cur||(P[0]&&P[0].snap.id))}
+async function load(keep){P=await api('/api/projects');renderList();if(cur&&!P.find(p=>p.snap.id==cur))cur=null;if(!keep)show(cur)}
 function renderList(){const l=$('#list');l.replaceChildren(...P.map(p=>h('div',{class:'proj'+(p.snap.id==cur?' on':''),style:'animation-delay:'+(P.indexOf(p)*.05)+'s',onclick:()=>show(p.snap.id),title:p.name},h('span',{class:'av'},(p.name.trim()[0]||'?').toUpperCase(),h('i',{class:'dot'+(p.snap.running?' run':'')})),h('div',{class:'meta'},h('div',{class:'nm'},p.name),h('small',{},p.snap.running?'running...':(p.last?'last: '+p.last.time:'not run yet'))))))}
 async function chips(){const c=await api('/api/config');const up=c.sonar_status==='UP';
   const ent=Object.entries(c.found),have=ent.filter(e=>e[1]).length,pop=h('div',{id:'toolpop'},...ent.map(([k,v])=>h('span',{class:'chip'+(v?'':' no'),title:v||'not installed - it installs when a scan needs it, or from Setup'},k+(v?' ✓':' ✗'))));
@@ -2474,7 +2479,7 @@ async function closeSetup(){if(sES){sES.close();sES=null}$('#dSetup').close();aw
 function show(id){
   cur=id;renderList();if(es){es.close();es=null}
   const m=$('#main');const p=P.find(x=>x.snap.id==id);
-  if(!p){m.replaceChildren(h('div',{class:'empty'},h('div',{class:'big'},'⌁'),h('h2',{},'No project yet'),h('p',{},'Create a project, drop your WAR / JAR / APK and let Semgrep, CodeQL and SonarQube do the rest.'),h('button',{onclick:openNew},'+ New project')));return}
+  if(!p){m.replaceChildren(P.length?h('div',{class:'empty'},h('div',{class:'big'},'⌁'),h('h2',{},'Select a project'),h('p',{},'Choose a project from the list on the left to see its sources, scan options and reports - or create a new one.'),h('button',{onclick:openNew},'+ New project')):h('div',{class:'empty'},h('div',{class:'big'},'⌁'),h('h2',{},'No project yet'),h('p',{},'Create a project, drop your WAR / JAR / APK and let Semgrep, CodeQL and SonarQube do the rest.'),h('button',{onclick:openNew},'+ New project')));return}
   const drop=h('div',{id:'drop'},'Drop one or more WAR / JAR / EAR / APK / ZIP files here (or click) - they are added to the sources');
   const fi=h('input',{type:'file',hidden:'',multiple:''});
   drop.onclick=()=>fi.click();fi.onchange=()=>fi.files.length&&upAll(p.snap.id,[...fi.files],drop);
@@ -2513,7 +2518,9 @@ function ltabs(){const t=$('#ttabs');if(!t)return;t.replaceChildren(...['all',..
 function sfol(){const c=$('#fol'),j=$('#jump');if(c)c.checked=follow;if(j)j.style.display=follow?'none':'block'}
 function lredraw(){const L=$('#log');if(!L)return;const keep=L.scrollTop;L.replaceChildren(...LOG.filter(lmatch).slice(-4000).map(lineEl));L.scrollTop=follow?L.scrollHeight:keep;lstat()}
 function lstat(){const e=$('#tstat');if(!e)return;const er=LOG.filter(r=>r[0]==='err'||kcls(r[0],r[1])===' k-err').length,w=LOG.filter(r=>r[0]==='warn'||kcls(r[0],r[1])===' k-warn').length;e.textContent=LOG.length+' lines  |  '+er+' errors  |  '+w+' warnings'+(LF!=='all'?'  |  showing: '+LF:'')}
-function pad(){const T=$('#term');document.body.style.paddingBottom=(T&&!T.classList.contains('hid')&&!T.classList.contains('max'))?(T.offsetHeight+8)+'px':'0'}
+function pad(){const T=$('#term'),R=document.documentElement.style;R.setProperty('--dock',(T&&!T.classList.contains('hid')&&!T.classList.contains('max'))?(T.offsetHeight+8)+'px':'0px');const H=document.querySelector('header');if(H)R.setProperty('--hh',H.offsetHeight+'px')}
+try{new ResizeObserver(()=>pad()).observe(document.querySelector('header'))}catch(e){}
+addEventListener('load',pad);
 function tstate(c){const T=$('#term');if(!T)return;if(c==='min')T.classList.remove('max');if(c==='max')T.classList.remove('min');T.classList.toggle(c);try{localStorage.setItem('sh-term',['min','max','hid'].find(x=>T.classList.contains(x))||'')}catch(e){}$('#showlog').style.display=T.classList.contains('hid')?'block':'none';pad()}
 function ensureTerm(){if(!$('#term'))document.body.append(termBox());pad()}
 window.addEventListener('resize',pad);
@@ -2712,6 +2719,146 @@ def ensure_requirements():
         print(f"  Could not check requirements.txt ({e}); continuing.")
 
 
+# ───────────────────────── terminal keys ─────────────────────────
+CONSOLE = {"old": None, "confirm": ("", 0)}
+CONSOLE_HELP = """  Keys in this terminal (no Enter needed):
+    s  stop running scans (graceful)        k  KILL running scans forcefully
+    l  list projects and scan status        o  open ScanHub in the browser
+    r  restart ScanHub                      u  check for an update now
+    p  show the address and port            v  show the version
+    c  clear the screen                     q  quit ScanHub
+    ?  this help                            Ctrl+C  quit"""
+
+
+def _running_jobs():
+    return [(pid, j) for pid, j in list(JOBS.items()) if j.running]
+
+
+def _console_restore():
+    if CONSOLE["old"] is not None:
+        try:
+            import termios
+            termios.tcsetattr(sys.stdin.fileno(), termios.TCSADRAIN, CONSOLE["old"])
+        except Exception:
+            pass
+        CONSOLE["old"] = None
+
+
+def _confirm_twice(key, what):
+    """Risky keys need a second press within 4 seconds."""
+    k, t = CONSOLE["confirm"]
+    if k == key and time.time() - t < 4:
+        CONSOLE["confirm"] = ("", 0)
+        return True
+    CONSOLE["confirm"] = (key, time.time())
+    print(f"  {what} - press {key} again within 4 seconds to confirm.")
+    return False
+
+
+def console_key(ch):
+    ch = ch.lower() if ch not in ("?",) else ch
+    run = _running_jobs()
+    if ch in ("?", "h"):
+        print(CONSOLE_HELP)
+    elif ch == "s":
+        if not run:
+            print("  No scan is running.")
+        for pid, j in run:
+            j.cancel = True
+            if j.proc:
+                kill_tree(j.proc)
+            j.log("Cancel requested from the terminal ...", "warn")
+            print(f"  Stop requested: {PROJECTS.get(pid, {}).get('name', pid)}")
+    elif ch == "k":
+        if not run:
+            print("  No scan is running.")
+        for pid, j in run:
+            j.cancel = True
+            if j.proc:
+                kill_tree(j.proc, force=True)
+            j.log("KILLED from the terminal: the running tool was stopped forcefully.", "err")
+            print(f"  KILLED: {PROJECTS.get(pid, {}).get('name', pid)}")
+    elif ch == "l":
+        if not PROJECTS:
+            print("  No projects yet.")
+        for pid, p in PROJECTS.items():
+            j = JOBS.get(pid)
+            st = f"RUNNING ({j.cur or 'starting'})" if j and j.running else (p.get("last", {}).get("time") and "last run " + p["last"]["time"]) or "not run yet"
+            print(f"  {p['name']:<28} {st}")
+    elif ch == "o":
+        webbrowser.open(f"http://127.0.0.1:{CUR_PORT[0]}")
+        print("  Opened the browser.")
+    elif ch == "p":
+        print(f"  http://127.0.0.1:{CUR_PORT[0]}   (local only)")
+    elif ch == "v":
+        print("  " + version_line())
+    elif ch == "u":
+        r = check_update()
+        print("  " + (f"Update available: v{r.get('latest')} (open ScanHub and press Update)" if r.get("found") else (r.get("error") or "You are up to date.")))
+    elif ch == "c":
+        print("\033[2J\033[H" + version_line() + f" running at http://127.0.0.1:{CUR_PORT[0]}   (press ? for keys)")
+    elif ch == "r":
+        if run and not _confirm_twice("r", f"{len(run)} scan(s) are running and will be stopped"):
+            return
+        print("  Restarting ScanHub ...")
+        _console_restore()
+        restart_self()
+    elif ch == "q":
+        if run and not _confirm_twice("q", f"{len(run)} scan(s) are running and will be stopped"):
+            return
+        print("  Bye.")
+        for pid, j in run:
+            if j.proc:
+                kill_tree(j.proc, force=True)
+        _console_restore()
+        os._exit(0)
+
+
+def console_hint():
+    """Keep the key list in view: printed when a scan starts and when it ends."""
+    try:
+        if sys.stdin and sys.stdin.isatty() and not os.environ.get("SCANHUB_NO_KEYS"):
+            print("  Keys here: s stop - k kill - l list - r restart - o open browser - u update - q quit - ? help   (no Enter needed)")
+    except Exception:
+        pass
+
+
+def console_keys():
+    """Read single key presses from the terminal ScanHub was started in (Mac / Linux / Windows)."""
+    try:
+        if not sys.stdin or not sys.stdin.isatty():
+            return
+        if IS_WIN:
+            import msvcrt
+            while True:
+                ch = msvcrt.getwch()
+                if ch in ("\x00", "\xe0"):
+                    msvcrt.getwch()
+                    continue
+                console_key(ch)
+        import termios, tty, select
+        fd = sys.stdin.fileno()
+        CONSOLE["old"] = termios.tcgetattr(fd)
+        tty.setcbreak(fd)  # keys arrive at once; output and Ctrl+C keep working
+        import atexit
+        atexit.register(_console_restore)
+        while True:
+            if select.select([fd], [], [], 0.5)[0]:
+                b = os.read(fd, 1)
+                if not b:
+                    return
+                if b == b"\x1b":  # swallow arrow / function key sequences
+                    while select.select([fd], [], [], 0.02)[0]:
+                        os.read(fd, 1)
+                    continue
+                try:
+                    console_key(b.decode("utf-8", "ignore"))
+                except Exception as e:
+                    print(f"  key failed: {e}")
+    except Exception:
+        _console_restore()
+
+
 def main():
     if any(a in ("--version", "-v", "version") for a in sys.argv[1:]):
         print(version_line())
@@ -2731,12 +2878,17 @@ def main():
     threading.Thread(target=update_loop, daemon=True).start()
     url = f"http://127.0.0.1:{port}"
     print(f"{version_line()} running at {url}  (Ctrl+C to stop)")
+    if sys.stdin and sys.stdin.isatty() and not os.environ.get("SCANHUB_NO_KEYS"):
+        print("  Keys here: s stop - k kill - l list - r restart - o open browser - u update - q quit - ? help   (no Enter needed)")
+        threading.Thread(target=console_keys, daemon=True).start()
     if not os.environ.get("SCANHUB_NO_BROWSER"):
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        _console_restore()
 
 
 if __name__ == "__main__":

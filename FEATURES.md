@@ -17,6 +17,9 @@
 - `requirements.txt` packages are pip-installed on the first run if missing (`--no-install` to skip).
 - SonarQube start command, in-app self-update, versioned CHANGELOG, `--version`.
 
+## Terminal keys (the terminal where ScanHub runs, no Enter needed)
+- `s` stop running scans, `k` kill them forcefully, `l` list projects and status, `r` restart ScanHub, `o` open the browser, `u` check for update, `p` address, `v` version, `c` clear, `q` quit, `?` help. `r` and `q` ask for a second press when a scan is running. Turn off with `SCANHUB_NO_KEYS=1`.
+
 ## Live log
 - Keyboard shortcuts inside the log (click it, press ? for the list): s stop, Shift+K force kill, r run, g regenerate report, Shift+R restart ScanHub, f follow, c clear, w wrap, y copy, v save, m/n/h size, 0-9 tabs.
 - Bottom dock terminal: resize, collapse, maximize, hide; per-tool tabs and colours, search, follow, wrap, font size, copy, save, clear.

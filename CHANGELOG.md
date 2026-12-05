@@ -14,6 +14,17 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.17.0] - 2026-12-06
+Terminal keys now really work, the project panel starts empty, and the sidebar scrolls on its own.
+### Fixed
+- Terminal keys: the 0.16.0 entry described single-key controls but the code was missing from that build, so pressing `r` did nothing. They are in now and were tested in a real terminal: `s` stop, `k` kill, `l` list, `r` restart, `o` open browser, `u` update, `p` address, `v` version, `c` clear, `q` quit, `?` help. The key list is printed at start-up and again when a scan starts and when it ends, so it stays visible in the terminal log.
+- Sidebar and main area now scroll independently (the page itself no longer scrolls on desktop widths); the sidebar scrolls even when the main content is long. On phones the layout still stacks and the page scrolls.
+### Changed
+- Opening ScanHub no longer opens the first project; the main panel shows "Select a project" until you pick one.
+- The log dock has a small ? badge that lists its keyboard shortcuts on hover.
+### Deploy notes
+None
+
 ## [0.16.0] - 2026-12-06
 Single-key controls in the terminal where ScanHub runs.
 ### Added
