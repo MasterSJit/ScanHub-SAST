@@ -14,6 +14,17 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.12.0] - 2026-12-06
+The report gains SARIF/JSON export, secret masking, a risk score, a CWE chart and keyboard keys.
+### Added
+- Report: Download SARIF and Download JSON (combined findings with vulnerable code and fix steps) for CI or other tools.
+- Report: secrets in code snippets, CSV and JSON are masked by default; a button shows them.
+- Report: Risk score card and a "Top weaknesses (CWE)" chart.
+- Report: keyboard keys j / k to move, Enter to open, f for How to fix.
+- FEATURES.md lists every feature.
+### Deploy notes
+None
+
 ## [0.11.0] - 2026-12-06
 ScanHub installs its missing Python packages on the first run.
 ### Added

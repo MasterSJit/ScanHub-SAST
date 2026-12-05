@@ -15,7 +15,7 @@ ver = Path("VERSION").read_text().strip()
 cl = Path("CHANGELOG.md").read_text(encoding="utf-8")
 m = re.search(r"^## \[%s\][^\n]*\n(.*?)(?=^## \[)" % re.escape(ver), cl, re.S | re.M)
 notes = (m.group(1).strip() if m else "")
-files = ["scanhub.py", "VERSION", "CHANGELOG.md", "README.md", "requirements.txt", "scripts/bump-version.sh", "scripts/make-release.sh"]
+files = ["scanhub.py", "VERSION", "CHANGELOG.md", "README.md", "requirements.txt", "FEATURES.md", "scripts/bump-version.sh", "scripts/make-release.sh"]
 files += sorted(str(p) for p in Path("tests").glob("test_*.py"))
 entries = []
 for f in files:
