@@ -14,6 +14,14 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.16.0] - 2026-12-06
+Single-key controls in the terminal where ScanHub runs.
+### Added
+- Terminal keys, no Enter needed, in the terminal where `python3 scanhub.py` runs (Mac, Linux and Windows): `s` stop running scans, `k` kill them forcefully, `l` list projects and status, `r` restart ScanHub, `o` open the browser, `u` check for an update, `p` show the address, `v` version, `c` clear, `q` quit, `?` help. `r` and `q` need a second press within 4 seconds when a scan is running.
+- Printed once at start-up. Turn off with `SCANHUB_NO_KEYS=1`; it only starts when the program really runs in a terminal.
+### Deploy notes
+None
+
 ## [0.15.0] - 2026-12-06
 Picking scan tools is now click-to-toggle cards with quick selection and a remembered choice.
 ### Changed
