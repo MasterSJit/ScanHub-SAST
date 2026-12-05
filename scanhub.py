@@ -450,7 +450,7 @@ def prepare_one(job, src, ext, scan, work, stem, ctx, bins):
 
 
 # ───────────────────────── editable command templates ─────────────────────────
-PLACEHOLDERS = ["semgrep", "codeql", "sonar", "snyk", "bearer", "scan", "out", "work", "db", "lang", "suite", "buildmode",
+PLACEHOLDERS = ["semgrep", "codeql", "sonar", "snyk", "bearer", "bandit", "gosec", "brakeman", "spotbugs", "psalm", "phpstan", "phpcs", "scan", "out", "work", "db", "lang", "suite", "buildmode",
                 "key", "name", "url", "token", "wd", "bin", "libs"]
 
 
@@ -483,6 +483,7 @@ def default_cmds(prj=None):
         "sonarqube": sonar,
         "bearer": "{bearer} scan {scan} --format sarif --output {out} --quiet --disable-version-check --exit-code 0",  # local, nothing uploaded
         "snyk": "{snyk} code test {scan} --sarif-file-output={out}",  # optional: uploads the code to Snyk's cloud
+        **{k: v[2] for k, v in EXTRA.items()},
     }
 
 
@@ -743,6 +744,64 @@ def do_sonar(job, prj, ctx, out, work):
     job.log(f"SonarQube: {len(issues)} issues, {len(hotspots)} hotspots. Dashboard: {job.sonar_link}")
 
 
+# ───────────────────────── extra scanners (Bandit, gosec, Brakeman, SpotBugs, Psalm, PHPStan, PHP_CodeSniffer) ─────────────────────────
+# key -> display name, result file suffix, command, accepted exit codes, file extensions that make it relevant
+EXTRA = {
+    "bandit": ("Bandit", "bandit.sarif", "{bandit} -r {scan} -f sarif -o {out} --exit-zero", (0, 1), (".py",)),
+    "gosec": ("gosec", "gosec.sarif", "{gosec} -fmt sarif -out {out} -no-fail ./...", (0, 1), (".go",)),
+    "brakeman": ("Brakeman", "brakeman.sarif", "{brakeman} -q -f sarif -o {out} -p {scan} --no-exit-on-warn --no-exit-on-error", (0, 3, 4), (".rb", ".erb")),
+    "spotbugs": ("SpotBugs", "spotbugs.sarif", "{spotbugs} -textui -sarif={out} {bin}", (0, 1), (".class", ".jar", ".java")),
+    "psalm": ("Psalm", "psalm.sarif", "{psalm} --root={scan} --taint-analysis --report={out} --no-progress --no-cache", (0, 1, 2), (".php", ".phtml")),
+    "phpstan": ("PHPStan", "phpstan.json", "{phpstan} analyse {scan} --error-format=json --no-progress --level=5 --memory-limit=1G", (0, 1), (".php", ".phtml")),
+    "phpcs": ("PHPCS", "phpcs.json", "{phpcs} --report=json --report-file={out} --ignore=*/vendor/*,*/node_modules/* {scan}", (0, 1, 2), (".php", ".phtml")),
+}
+# scanner key -> id of its install step in the Setup widget
+INSTALL_ID = {"semgrep": "semgrep", "codeql": "codeql", "sonar": "sonar-scanner", "snyk": "snyk", "bearer": "bearer", **{k: k for k in EXTRA}}
+
+
+def has_ext(scan, exts):
+    for root, dirs, files in os.walk(scan):
+        dirs[:] = [d for d in dirs if d not in (".git", "node_modules")]
+        if any(os.path.splitext(f)[1].lower() in exts for f in files):
+            return True
+    return False
+
+
+def ensure_tool(job, kind):
+    """Install a missing scanner first (using the same command the Setup widget shows), then carry on."""
+    if find_tool(kind):
+        return
+    sid = INSTALL_ID.get(kind, kind)
+    st = next((x for x in setup_info()["steps"] if x["id"] == sid), None)
+    if not st or not st["cmd"]:
+        raise Skip(f"{kind} is not installed and cannot be installed automatically: {(st or {}).get('manual') or 'install it yourself'}")
+    job.log(f"{kind} is not installed - installing it first ...", "warn")
+    for c in (st["cmd"] if isinstance(st["cmd"][0], list) else [st["cmd"]]):
+        if run_cmd(job, c):
+            raise Skip(f"Installing {kind} failed (see above); install it from Setup or by hand.")
+    if not find_tool(kind):
+        raise Skip(f"{kind} was installed but is not on PATH yet; restart ScanHub or set its path.")
+
+
+def do_extra(job, prj, ctx, key, out, work):
+    name, _, _, ok, exts = EXTRA[key]
+    if key == "brakeman" and not any((Path(ctx["scan"]) / x).exists() for x in ("config/routes.rb", "Gemfile", "app")):
+        raise Skip("Brakeman only scans Ruby on Rails apps; none found.")
+    if key == "spotbugs" and not ctx.get("java_input") and not has_ext(ctx["scan"], (".class", ".jar")):
+        raise Skip("SpotBugs needs compiled Java classes (a WAR/JAR/APK); only source was found.")
+    if not has_ext(ctx["scan"], exts):
+        raise Skip(f"{name}: no matching files ({', '.join(exts)}) in this project.")
+    ensure_tool(job, key)
+    exe = find_tool(key)
+    tpl = get_tpl(prj, key)
+    v = {key: exe, "scan": ctx["scan"], "out": out, "work": work, "bin": ctx["bin"] or ctx["scan"], "name": prj["name"]}
+    if key == "psalm" and not (Path(ctx["scan"]) / "psalm.xml").exists():
+        run_cmd(job, [exe, "--init", ".", "3"], cwd=str(ctx["scan"]))  # psalm needs a config file
+    run_lines(job, tpl, v, str(ctx["scan"]), ok=ok)
+    if not out.exists():
+        raise Fail(f"{name} produced no report file.")
+
+
 # ───────────────────────── parse + compare ─────────────────────────
 def cwes(*vals):
     s = set()
@@ -828,6 +887,18 @@ def parse_sonar(path, base):
                       hp.get(h.get("vulnerabilityProbability"), "Info"), h.get("message"), set(), base,
                       link=f"{CFG['sonar_url'].rstrip('/')}/security_hotspots?id={urllib.parse.quote(str(d.get('projectKey', '')))}"))
     return out
+
+
+def parse_phpstan(path, base):
+    d = json.loads(Path(path).read_text("utf-8"))
+    return [mk("PHPStan", m.get("identifier") or "phpstan", f, m.get("line"), "Low", m.get("message"), set(), base)
+            for f, v in (d.get("files") or {}).items() for m in v.get("messages", [])]
+
+
+def parse_phpcs(path, base):
+    d = json.loads(Path(path).read_text("utf-8"))
+    return [mk("PHPCS", m.get("source") or "phpcs", f, m.get("line"), "Low" if m.get("type") == "ERROR" else "Info", m.get("message"), set(), base)
+            for f, v in (d.get("files") or {}).items() for m in v.get("messages", [])]
 
 
 SEV_RANK = {"Critical": 0, "High": 1, "Medium": 2, "Low": 3, "Info": 4}
@@ -1020,17 +1091,20 @@ def snippet(base, rel, line, ctx):
     return {"s": a, "l": [x[:300] for x in ls[a - 1:z]]}
 
 
-TOOLS = ["Semgrep", "CodeQL", "SonarQube", "Snyk", "Bearer", "Aikido"]
+TOOLS = ["Semgrep", "CodeQL", "SonarQube", "Snyk", "Bearer", "Aikido"] + [v[0] for v in EXTRA.values()]
 E = html.escape
 PARSERS = {"Semgrep": parse_semgrep, "CodeQL": parse_sarif, "SonarQube": parse_sonar, "Snyk": lambda p, b: parse_sarif(p, b, "Snyk"),
-           "Bearer": lambda p, b: parse_sarif(p, b, "Bearer"), "Aikido": lambda p, b: parse_sarif(p, b, "Aikido")}
+           "Bearer": lambda p, b: parse_sarif(p, b, "Bearer"), "Aikido": lambda p, b: parse_sarif(p, b, "Aikido"),
+           **{v[0]: (lambda p, b, n=v[0]: parse_sarif(p, b, n)) for k, v in EXTRA.items() if v[1].endswith(".sarif")},
+           "PHPStan": parse_phpstan, "PHPCS": parse_phpcs}
 
 
 def tool_files(prj):
     """The scanner result files that exist for a project, with finding counts (used by the Export dialog)."""
     name, dest, base = safe(prj["name"]), Path(prj["dest"]), Path(prj["dest"]) / f"{safe(prj['name'])}_work" / "src"
     names = {"Semgrep": f"{name}_semgrep.json", "CodeQL": f"{name}_codeql.sarif", "SonarQube": f"{name}_sonarqube.json", "Snyk": f"{name}_snyk.sarif",
-             "Bearer": f"{name}_bearer.sarif", "Aikido": f"{name}_aikido.sarif"}
+             "Bearer": f"{name}_bearer.sarif", "Aikido": f"{name}_aikido.sarif",
+             **{v[0]: f"{name}_{v[1]}" for v in EXTRA.values()}}
     out = []
     for t in TOOLS:
         p = dest / names[t]
@@ -1136,6 +1210,7 @@ a{color:var(--ac)}.act{display:flex;gap:8px;flex-wrap:wrap;align-items:center;ma
 .dlg h2{margin:0 0 4px}.dlg h4{margin:16px 0 4px}.dlg ol{margin:4px 0 4px 20px;padding:0}.dlg pre{white-space:pre-wrap;margin:4px 0}
 .good{border-left:3px solid #16a34a;padding-left:6px}.badc{border-left:3px solid #dc2626;padding-left:6px}
 .st{border-radius:6px;border:1px solid var(--bd);padding:3px 6px;background:var(--card)}
+@media(max-width:720px){header{padding:14px 12px 4px}main{padding:0 12px 40px}.grid{grid-template-columns:1fr}.kpi{min-width:44%;flex:1}.ms{white-space:normal}input[type=search]{min-width:0;width:100%}.dlg{padding:14px}.ln span:first-child{width:38px}}
 @media print{header button,.bar,.act,.modal{display:none!important}.bd{display:block!important}body{background:#fff}}
 </style></head><body>
 <header><h1>__TITLE__ - scan report</h1><small id=meta></small>
@@ -1229,14 +1304,15 @@ def pipeline(pid, sel, report_only, opts=None):
     name = safe(prj["name"])
     work = dest / f"{name}_work"
     files = {"Semgrep": f"{name}_semgrep.json", "CodeQL": f"{name}_codeql.sarif", "SonarQube": f"{name}_sonarqube.json",
-             "Snyk": f"{name}_snyk.sarif", "Bearer": f"{name}_bearer.sarif", "Aikido": f"{name}_aikido.sarif"}
+             "Snyk": f"{name}_snyk.sarif", "Bearer": f"{name}_bearer.sarif", "Aikido": f"{name}_aikido.sarif",
+             **{v[0]: f"{name}_{v[1]}" for v in EXTRA.values()}}
     try:
         dest.mkdir(parents=True, exist_ok=True)
         work.mkdir(exist_ok=True)
         job.logfile = open(dest / f"{name}_scan.log", "a", encoding="utf-8")
         job.cancel = False
         job.running = True
-        wanted = ["report"] if report_only else ["prepare"] + [s for s in ("semgrep", "codeql", "sonarqube", "snyk", "bearer") if s in sel] + ["report"]
+        wanted = ["report"] if report_only else ["prepare"] + [s for s in ("semgrep", "codeql", "sonarqube", "snyk", "bearer", *EXTRA) if s in sel] + ["report"]
         job.steps = {s: "pending" for s in wanted}
         job.log(f"===== Scan started: {prj['name']} ({src_label(prj)}) - ScanHub {VERSION} =====")
         if get_sources(prj):
@@ -1270,16 +1346,24 @@ def pipeline(pid, sel, report_only, opts=None):
                 job.log("Preparation failed, stopping.", "err")
                 return
             ctx = c
+            def pre(kind, fn):  # install the tool first if it is missing
+                def go():
+                    ensure_tool(job, kind)
+                    return fn()
+                return go
             if "semgrep" in sel:
-                attempt("semgrep", lambda: do_semgrep(job, prj, ctx, dest / files["Semgrep"], work))
+                attempt("semgrep", pre("semgrep", lambda: do_semgrep(job, prj, ctx, dest / files["Semgrep"], work)))
             if "codeql" in sel:
-                attempt("codeql", lambda: do_codeql(job, prj, ctx, dest / files["CodeQL"], work))
+                attempt("codeql", pre("codeql", lambda: do_codeql(job, prj, ctx, dest / files["CodeQL"], work)))
             if "sonarqube" in sel:
-                attempt("sonarqube", lambda: do_sonar(job, prj, ctx, dest / files["SonarQube"], work))
+                attempt("sonarqube", pre("sonar", lambda: do_sonar(job, prj, ctx, dest / files["SonarQube"], work)))
             if "snyk" in sel:
-                attempt("snyk", lambda: do_snyk(job, prj, ctx, dest / files["Snyk"], work))
+                attempt("snyk", pre("snyk", lambda: do_snyk(job, prj, ctx, dest / files["Snyk"], work)))
             if "bearer" in sel:
-                attempt("bearer", lambda: do_bearer(job, prj, ctx, dest / files["Bearer"], work))
+                attempt("bearer", pre("bearer", lambda: do_bearer(job, prj, ctx, dest / files["Bearer"], work)))
+            for k, v in EXTRA.items():
+                if k in sel:
+                    attempt(k, lambda k=k, v=v: do_extra(job, prj, ctx, k, dest / files[v[0]], work))
         attempt("report", lambda: build_report(prj, dest, name, files, ctx["scan"], job, opts))
         job.log("===== Finished =====" if not job.cancel else "===== Cancelled =====")
     except Exception as e:
@@ -1839,7 +1923,7 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/api/config":
             c = {k: v for k, v in CFG.items() if k != "sonar_token"}
             c["sonar_token_set"] = bool(CFG["sonar_token"])
-            c["found"] = {k: find_tool(k) for k in ("semgrep", "codeql", "sonar", "jadx", "snyk", "bearer")}
+            c["found"] = {k: find_tool(k) for k in ("semgrep", "codeql", "sonar", "jadx", "snyk", "bearer", *EXTRA)}
             c["build"] = version_line()
             c["sonar_status"] = sonar_status()
             return self.send(c)
@@ -1847,7 +1931,9 @@ class H(BaseHTTPRequestHandler):
             prj = PROJECTS[q["id"]]
             d = default_cmds(prj)
             return self.send({"cmds": {k: get_tpl(prj, k) for k in d}, "defaults": d, "vars": PLACEHOLDERS,
-                              "detected": detect_profile(get_sources(prj))["label"] if get_sources(prj) else ""})
+                              "detected": detect_profile(get_sources(prj))["label"] if get_sources(prj) else "",
+                              "langs": list(detect_profile(get_sources(prj))["langs"]) if get_sources(prj) else [],
+                              "installed": {k: bool(find_tool(k)) for k in ("semgrep", "codeql", "sonar", "snyk", "bearer", *EXTRA)}})
         if u.path == "/api/toolfiles" and q.get("id") in PROJECTS:
             return self.send(tool_files(PROJECTS[q["id"]]))
         if u.path == "/api/update":
@@ -2080,6 +2166,7 @@ body.busy header::after{opacity:1;animation:sweep 1.3s linear infinite}
 .brand{display:flex;align-items:center;gap:10px}.logo{width:28px;height:28px;border-radius:9px;display:grid;place-items:center;color:#fff;font-weight:700;font-size:15px;background:linear-gradient(135deg,var(--a1),var(--a2));box-shadow:0 4px 14px var(--glow)}
 header h1{font-size:16px;margin:0;font-weight:650;letter-spacing:.2px}header .sp{flex:1}
 .chip{font-size:12px;padding:3px 10px;border-radius:999px;background:var(--okbg);color:var(--ok);border:1px solid transparent;font-weight:500}.chip:hover{transform:translateY(-1px)}
+#chips{position:relative;flex-wrap:wrap}#toolpop{display:none;position:absolute;top:calc(100% + 8px);left:0;z-index:20;width:min(420px,88vw);padding:12px;gap:6px;flex-wrap:wrap;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:0 12px 40px #0004}#toolpop.show{display:flex}
 .chip.no{background:var(--badbg);color:var(--bad)}.chip[onclick],.chip[style*=pointer]{cursor:pointer}
 .chip.no[style*=pointer]{animation:ping 2.4s ease-out infinite}@keyframes ping{0%{box-shadow:0 0 0 0 var(--badbg)}70%{box-shadow:0 0 0 8px transparent}100%{box-shadow:0 0 0 0 transparent}}
 .wrap{display:flex;min-height:calc(100vh - 53px)}
@@ -2147,6 +2234,8 @@ label{display:block;margin:12px 0 5px;color:var(--muted);font-size:12px;font-wei
 .empty{margin:auto;text-align:center;padding:60px 20px;animation:rise .6s var(--ease) both;max-width:420px}
 .empty .big{font-size:46px;display:inline-grid;place-items:center;width:84px;height:84px;border-radius:26px;margin-bottom:14px;color:#fff;background:linear-gradient(135deg,var(--a1),var(--a2));box-shadow:0 14px 40px var(--glow);animation:float 3.2s ease-in-out infinite}
 .empty h2{margin:0 0 6px;font-size:20px}.empty p{margin:0 0 18px;color:var(--muted)}
+@media (max-width:980px){header{flex-wrap:wrap;gap:8px;padding:8px 12px}header .sp{display:none}#ver{margin-left:auto}}
+@media (max-width:640px){header h1{display:none}#ver{display:none}header button{padding:6px 10px}.card{padding:14px}.row{gap:8px}.row>button{flex:1 1 auto}dialog{width:96vw!important;max-width:96vw;padding:14px}textarea,input[type=text]{font-size:16px}#log{max-height:50vh}}
 @media (max-width:820px){:root[data-nav=c] aside{display:none}.wrap{flex-direction:column}aside{width:auto;position:static;height:auto;border-right:0;border-bottom:1px solid var(--line)}main{padding:14px}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
 </style></head><body>
@@ -2201,12 +2290,17 @@ const $=s=>document.querySelector(s);
 const h=(t,a,...c)=>{const e=document.createElement(t);for(const k in a||{})k.startsWith('on')?e[k]=a[k]:e.setAttribute(k,a[k]);c.flat().forEach(x=>e.append(x));return e};
 async function api(p,b){const r=await fetch(p,b===undefined?{}:{method:'POST',headers:{'X-ScanHub':'1','Content-Type':'application/json'},body:JSON.stringify(b)});const d=await r.json();if(d.error){alert(d.error);throw d.error}return d}
 let P=[],cur=null,es=null,n=0,follow=true,pending=null;
-const STEPS=['prepare','semgrep','codeql','sonarqube','snyk','bearer','report'];
+const XT=['bandit','gosec','brakeman','spotbugs','psalm','phpstan','phpcs'],ALLT=['semgrep','codeql','sonarqube','snyk','bearer',...XT],INSK={sonarqube:'sonar'};
+const REL={bandit:['python'],gosec:['go'],brakeman:['ruby'],spotbugs:['java-kotlin'],psalm:['php'],phpstan:['php'],phpcs:['php']};
+const STEPS=['prepare',...ALLT,'report'];
 
 async function load(keep){P=await api('/api/projects');renderList();if(cur&&!P.find(p=>p.snap.id==cur))cur=null;if(!keep)show(cur||(P[0]&&P[0].snap.id))}
 function renderList(){const l=$('#list');l.replaceChildren(...P.map(p=>h('div',{class:'proj'+(p.snap.id==cur?' on':''),style:'animation-delay:'+(P.indexOf(p)*.05)+'s',onclick:()=>show(p.snap.id),title:p.name},h('span',{class:'av'},(p.name.trim()[0]||'?').toUpperCase(),h('i',{class:'dot'+(p.snap.running?' run':'')})),h('div',{class:'meta'},h('div',{class:'nm'},p.name),h('small',{},p.snap.running?'running...':(p.last?'last: '+p.last.time:'not run yet'))))))}
 async function chips(){const c=await api('/api/config');const up=c.sonar_status==='UP';
-  $('#chips').replaceChildren(...Object.entries(c.found).map(([k,v])=>h('span',{class:'chip'+(v?'':' no'),title:v||'not found'},k+(v?' ✓':' ✗'))),
+  const ent=Object.entries(c.found),have=ent.filter(e=>e[1]).length,pop=h('div',{id:'toolpop'},...ent.map(([k,v])=>h('span',{class:'chip'+(v?'':' no'),title:v||'not installed - it installs when a scan needs it, or from Setup'},k+(v?' ✓':' ✗'))));
+  const tb=h('span',{class:'chip'+(have>=5?'':' no'),style:'cursor:pointer',title:'Installed tools - click to see all',onclick:e=>{e.stopPropagation();pop.classList.toggle('show')}},'tools '+have+'/'+ent.length+' ▾');
+  document.onclick=e=>{if(!pop.contains(e.target))pop.classList.remove('show')};
+  $('#chips').replaceChildren(tb,pop,
     h('span',{class:'chip'+(up?'':' no'),style:'cursor:pointer',title:up?'SonarQube server is running':'SonarQube is not running - click to start it or open Setup',onclick:()=>sqClick(c)},'sonarqube server '+(up?'✓':'✗')));
   $('#ver').title=c.build;return c}
 async function sqClick(c){if(c.sonar_status==='UP')return;await openSetup();if(c.sonar_mode==='docker'||c.sonar_mode==='direct')await startSonar()}
@@ -2264,14 +2358,14 @@ function show(id){
   drop.ondragover=e=>{e.preventDefault();drop.classList.add('over')};drop.ondragleave=()=>drop.classList.remove('over');
   drop.ondrop=e=>{e.preventDefault();drop.classList.remove('over');const fs=dropFiles(e.dataTransfer);fs.length&&upAll(p.snap.id,fs,drop)};
   const sp=h('textarea',{rows:Math.max(2,Math.min(6,(p.sources||[]).length+1)),spellcheck:'false',placeholder:'Sources, one file or folder path per line'});sp.value=(p.sources||(p.source?[p.source]:[])).join('\n');
-  const cb=(k,on=true)=>{const a={type:'checkbox',id:'c_'+k};if(on)a.checked='';return h('label',{style:'margin:0;color:inherit',title:k=='snyk'?'Snyk Code uploads the source code to Snyk\'s cloud':''},h('input',a),' '+k+(k=='snyk'?' (cloud)':''))};
+  const cb=(k,on=true)=>{const a={type:'checkbox',id:'c_'+k};if(on)a.checked='';return h('label',{style:'margin:0;color:inherit',title:k=='snyk'?'Snyk Code uploads the source code to Snyk\'s cloud':''},h('input',a),' '+k+(k=='snyk'?' (cloud)':''),h('small',{id:'cl_'+k,class:'muted',style:'margin-left:3px'},''))};
   m.replaceChildren(
   h('section',{class:'card'},
     h('div',{class:'row'},h('div',{class:'title'},p.name),h('span',{class:'sp',style:'flex:1'}),h('button',{class:'g',onclick:async()=>{if(confirm('Remove this project from the list? (files stay on disk)')){await api('/api/delete',{id});cur=null;load()}}},'Remove')),
     h('div',{class:'muted'},'Reports folder: '+p.dest),h('h3',{},'Sources'),drop,
     h('div',{class:'row'},sp,h('button',{class:'g',onclick:async()=>{await api('/api/source',{id,source:sp.value});await load(1);show(id)}},'Set sources'),h('button',{class:'g',onclick:async()=>{const f=await pickFolder();if(f){sp.value=(sp.value.trim()?sp.value.trim()+'\n':'')+f;await api('/api/source',{id,source:sp.value});await load(1);show(id)}}},'Pick folder...'))),
   h('section',{class:'card'},h('h3',{},'Scan'),
-    h('div',{class:'row'},cb('semgrep'),cb('codeql'),cb('sonarqube'),cb('snyk',false),cb('bearer',false),h('button',{id:'run',onclick:()=>run(id,false)},'▶ Run scan'),h('button',{id:'rep',class:'g',onclick:()=>openExport(id)},'Export report…'),h('button',{id:'stop',class:'r',onclick:()=>api('/api/cancel',{id})},'Stop')),
+    h('div',{class:'row'},...ALLT.map(k=>cb(k,k=='semgrep'||k=='codeql'||k=='sonarqube')),h('button',{id:'run',onclick:()=>run(id,false)},'▶ Run scan'),h('button',{id:'rep',class:'g',onclick:()=>openExport(id)},'Export report…'),h('button',{id:'stop',class:'r',onclick:()=>api('/api/cancel',{id})},'Stop')),
     cmdPanel(id)),
   h('section',{class:'card'},h('div',{id:'steps',class:'row'}),h('div',{id:'files',class:'row'}),
     h('div',{class:'row'},h('h3',{},'Live log'),h('label',{style:'margin:0'},h('input',{type:'checkbox',checked:'',onchange:e=>follow=e.target.checked}),' follow'),h('button',{class:'g',onclick:()=>$('#log').replaceChildren()},'Clear')),
@@ -2327,12 +2421,14 @@ function cmdPanel(id){
   const chips=h('div',{class:'row'},h('span',{class:'muted'},'Drag or click a placeholder into a command:'));const box=h('div',{});
   d.append(chips,box,h('div',{class:'muted',style:'font-size:12px;margin-top:6px'},'{scan}=source folder, {out}=report file, {work}=work folder, {db}=CodeQL database, {lang}/{suite}=auto-detected CodeQL language/queries, {key}=Sonar project key, {token}=Sonar token (hidden in logs). One command per line. Lines starting with # are ignored. You can replace any option or type your own flags.'));
   api('/api/cmds?id='+id).then(c=>{
+    ALLT.forEach(k=>{const ok=c.installed[INSK[k]||k],l=$('#cl_'+k),box=$('#c_'+k);if(l){l.textContent=ok?'✓':'(installs on run)';l.style.color=ok?'var(--ok,#16a34a)':'var(--warn,#b45309)'}
+      if(box&&XT.includes(k)&&ok&&(REL[k]||[]).some(x=>c.langs.includes(x)))box.checked=true});
     $('#det').textContent=c.detected?'Detected: '+c.detected+' - commands below are set from this (editing a command overrides it; changing the sources regenerates them).':'Add a source and the commands adapt to what is detected.';
     c.vars.forEach(v=>{const t='{'+v+'}';const ch=h('span',{class:'pill',draggable:'true',style:'cursor:grab'},t);ch.ondragstart=e=>e.dataTransfer.setData('text/plain',t);ch.onclick=()=>ins(t);chips.append(ch)});
-    ['semgrep','codeql','sonarqube','snyk','bearer'].forEach(k=>{const ta=h('textarea',{id:'t_'+k,rows:k=='codeql'?3:2,spellcheck:'false'});ta.value=c.cmds[k];ta.onfocus=()=>lastTa=ta;
+    ALLT.forEach(k=>{const ta=h('textarea',{id:'t_'+k,rows:k=='codeql'?3:2,spellcheck:'false'});ta.value=c.cmds[k];ta.onfocus=()=>lastTa=ta;
       box.append(h('div',{class:'row',style:'margin-top:8px'},h('b',{},k),h('button',{class:'g',onclick:()=>{ta.value=c.defaults[k]}},'Reset to default')),ta)})});
   return d}
-async function run(id,ro){const all=['semgrep','codeql','sonarqube','snyk','bearer'];const steps=all.filter(k=>$('#c_'+k).checked);
+async function run(id,ro){const all=ALLT;const steps=all.filter(k=>$('#c_'+k).checked);
   if(steps.includes('snyk')&&!ro&&!confirm('Snyk Code uploads your source code to Snyk\'s cloud servers for analysis.\nDo not use it on client code you are not allowed to upload.\n\nRun Snyk anyway?'))return;
   const cmds={};all.forEach(k=>{const t=$('#t_'+k);if(t)cmds[k]=t.value});await api('/api/run',{id,steps,report_only:ro,cmds,snyk_ack:true})}
 function dropFiles(dt){const it=[...(dt.items||[])],keep=[],dirs=[];[...dt.files].forEach((f,i)=>{const en=it[i]&&it[i].webkitGetAsEntry&&it[i].webkitGetAsEntry();if(en&&en.isDirectory)dirs.push(f.name);else keep.push(f)});

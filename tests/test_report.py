@@ -69,3 +69,20 @@ class GoFolderTests(unittest.TestCase):
         with self.assertRaises(sh.Fail) as c:
             sh.prepare_one(J(), e, d / "ext", d / "scan", d, "e", {"libs": []}, [])
         self.assertIn("folder", str(c.exception))
+
+
+class ExtraToolTests(unittest.TestCase):
+    def test_phpstan_phpcs_parsers_and_defaults(self):
+        d = Path(tempfile.mkdtemp())
+        (d / "s.json").write_text(json.dumps({"files": {"/x/a.php": {"messages": [{"message": "m", "line": 3}]}}}), "utf-8")
+        (d / "c.json").write_text(json.dumps({"files": {"/x/a.php": {"messages": [{"message": "m", "line": 4, "type": "ERROR", "source": "S.x"}]}}}), "utf-8")
+        self.assertEqual(sh.parse_phpstan(d / "s.json", "/x")[0]["line"], 3)
+        self.assertEqual(sh.parse_phpcs(d / "c.json", "/x")[0]["sev"], "Low")
+        for k in sh.EXTRA:
+            self.assertIn(k, sh.default_cmds())
+
+    def test_extra_skips_when_not_relevant(self):
+        d = Path(tempfile.mkdtemp())
+        (d / "a.go").write_text("package main", "utf-8")
+        with self.assertRaises(sh.Skip):
+            sh.do_extra(J(), {"name": "p"}, {"scan": d, "bin": None, "java_input": False}, "bandit", d / "o.sarif", d)
