@@ -14,6 +14,16 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.8.1] - 2026-12-05
+Setup widget: Bearer install fixed, eight more tools added.
+### Added
+- Setup now lists, with install commands: Bandit (pip), gosec (brew / go install), Brakeman (gem), SpotBugs (brew), MobSF (docker pull), Psalm, PHPStan and PHP_CodeSniffer (brew / composer). They are optional, unticked by default, and install only for now; ScanHub does not run them in scans yet.
+### Fixed
+- Bearer's install failed because current Homebrew needs `brew tap bearer/tap` first; the step now runs the tap and then the install. Setup steps can run several commands in a row.
+- Tools installed with pip/go/gem/composer are found even when their folder is not on PATH.
+### Deploy notes
+None
+
 ## [0.8.0] - 2026-12-05
 Scan every language in a project, not just the main one.
 ### Added
