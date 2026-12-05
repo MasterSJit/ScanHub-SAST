@@ -2415,6 +2415,9 @@ async function openSetup(mode){
     h('div',{style:'margin-top:10px;color:var(--text)'},'Steps (tick what you want ScanHub to do):'),
     ...s.steps.map(x=>{const can=!!(x.cmd||x.internal);const a={type:'checkbox',id:'st_'+x.id};if(!x.present&&can&&!x.optional)a.checked='';if(!can)a.disabled='';const cb=h('input',a);sIds.push(x.id);
       return h('div',{class:'srow'},cb,h('div',{},h('span',{},x.title+'  '),h('span',{class:x.present?'ok':'bad'},x.present?'✓ ready':(x.id==='codeql-packs'?'':'✗ missing')),h('span',{id:'ss_'+x.id,class:'muted'}),
+        ...(x.id==='aikido'?[h('div',{style:'margin-top:6px'},h('small',{},'Aikido API key: '),(()=>{const k=h('input',{type:'password',id:'aikKey',placeholder:'paste your Aikido API key',style:'width:300px'}),m=h('small',{id:'aikMsg',style:'margin-left:8px'},''),
+          b=h('button',{onclick:async()=>{if(!k.value.trim()){m.textContent='paste the key first';return}await api('/api/config',{aikido_key:k.value.trim()});k.value='';m.textContent='saved on this computer';m.style.color='var(--ok,#16a34a)'}},'Save key');
+          api('/api/config').then(c=>{if(c.aikido_key_set)m.textContent='(a key is already saved)'}).catch(()=>{});const w=h('span',{});w.append(k,b,m);return w})())]:[]),
         ...(x.id==='codeql-packs'&&x.cmd?[h('div',{},h('small',{},'packs, comma separated:'),h('input',{type:'text',id:'packs',value:'java',style:'width:260px;margin-top:3px'}))]:[]),
         ...(x.cmd&&x.id!=='codeql-packs'?[h('small',{},'$ '+(Array.isArray(x.cmd[0])?x.cmd.map(c=>c.join(' ')).join(' && '):x.cmd.join(' ')))]:[]),...(x.internal?[h('small',{},x.id==='sonar-install'?'downloads from binaries.sonarsource.com, checks the checksum, unpacks':(s.mode==='docker'?'docker start / docker run sonarqube:community':'runs the SonarQube start script in the background'))]:[]),
         ...(!can&&!x.present?[h('small',{style:'color:var(--warn)'},'install yourself: '+x.manual)]:[])))}));
