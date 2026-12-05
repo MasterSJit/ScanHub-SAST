@@ -2298,6 +2298,7 @@ main>.card:last-child{flex:1;min-height:340px}
 .term{position:fixed;left:0;right:0;bottom:0;height:var(--th,280px);z-index:25;display:flex;flex-direction:column;background:var(--log);border-top:2px solid var(--a1);box-shadow:0 -10px 40px #0004}
 .term #log{flex:1;min-height:0;max-height:none;border-radius:0}.term.max{height:calc(100vh - 56px)}.term.hid{display:none}
 .term.min{height:auto}.term.min #log,.term.min .tstat,.term.min .rsz{display:none}
+.jump{position:absolute;right:22px;bottom:34px;z-index:3;padding:5px 12px;border-radius:999px;font-size:12px;box-shadow:0 4px 16px #0006}.term.min .jump{display:none!important}
 .rsz{position:absolute;left:0;right:0;top:-6px;height:10px;cursor:ns-resize;z-index:2}.rsz:hover,.rsz.drag{background:linear-gradient(transparent,var(--a1) 45%,transparent)}
 body.docked .wrap{min-height:0}
 .tbar{display:flex;align-items:center;gap:8px;padding:7px 10px;background:#0002;border-bottom:1px solid var(--line);flex-wrap:wrap;font-size:12px;color:var(--logt)}
@@ -2476,7 +2477,8 @@ function kcls(lv,t){if(lv!=='out'&&lv!=='info')return '';if(/\b(error|fail(ed|ur
 function lineEl(r){const d=h('div',{class:'ln l-'+r[0]+kcls(r[0],r[1])});if(r[2]){const b=h('span',{class:'tg'},r[2]);b.style.color=b.style.borderColor=tcol(r[2]);d.append(b)}const t=h('span',{});t.textContent=r[1];d.append(t);return d}
 const lmatch=r=>(LF==='all'||r[2]===LF)&&(!LQ||r[1].toLowerCase().includes(LQ));
 function ltabs(){const t=$('#ttabs');if(!t)return;t.replaceChildren(...['all',...LTAGS].map(k=>{const b=h('button',{class:LF===k?'on':'',onclick:()=>{LF=k;ltabs();lredraw()}},k);if(k!=='all')b.style.borderColor=tcol(k);return b}))}
-function lredraw(){const L=$('#log');if(!L)return;L.replaceChildren(...LOG.filter(lmatch).slice(-4000).map(lineEl));if(follow)L.scrollTop=L.scrollHeight;lstat()}
+function sfol(){const c=$('#fol'),j=$('#jump');if(c)c.checked=follow;if(j)j.style.display=follow?'none':'block'}
+function lredraw(){const L=$('#log');if(!L)return;const keep=L.scrollTop;L.replaceChildren(...LOG.filter(lmatch).slice(-4000).map(lineEl));L.scrollTop=follow?L.scrollHeight:keep;lstat()}
 function lstat(){const e=$('#tstat');if(!e)return;const er=LOG.filter(r=>r[0]==='err'||kcls(r[0],r[1])===' k-err').length,w=LOG.filter(r=>r[0]==='warn'||kcls(r[0],r[1])===' k-warn').length;e.textContent=LOG.length+' lines  |  '+er+' errors  |  '+w+' warnings'+(LF!=='all'?'  |  showing: '+LF:'')}
 function pad(){const T=$('#term');document.body.style.paddingBottom=(T&&!T.classList.contains('hid')&&!T.classList.contains('max'))?(T.offsetHeight+8)+'px':'0'}
 function tstate(c){const T=$('#term');if(!T)return;if(c==='min')T.classList.remove('max');if(c==='max')T.classList.remove('min');T.classList.toggle(c);try{localStorage.setItem('sh-term',['min','max','hid'].find(x=>T.classList.contains(x))||'')}catch(e){}$('#showlog').style.display=T.classList.contains('hid')?'block':'none';pad()}
@@ -2488,14 +2490,15 @@ function termBox(){
     h('div',{class:'tbar'},h('span',{class:'dots'},h('i',{class:'r',title:'Hide the log (button bottom-right brings it back)',onclick:()=>tstate('hid')}),h('i',{class:'y',title:'Minimize / restore',onclick:()=>tstate('min')}),h('i',{class:'g',title:'Maximize / restore (Esc)',onclick:()=>tstate('max')})),
       h('b',{},'live log'),h('span',{class:'tabs',id:'ttabs'}),h('span',{class:'sp2'}),
       h('input',{type:'search',placeholder:'search...',oninput:e=>{LQ=e.target.value.toLowerCase();lredraw()}}),
-      h('label',{},h('input',{type:'checkbox',checked:'',onchange:e=>follow=e.target.checked}),' follow'),
+      h('label',{},h('input',{type:'checkbox',id:'fol',checked:'',onchange:e=>{follow=e.target.checked;if(follow)$('#log').scrollTop=$('#log').scrollHeight;sfol()}}),' follow'),
       h('label',{},h('input',{type:'checkbox',checked:'',onchange:e=>$('#log').classList.toggle('nowrap',!e.target.checked)}),' wrap'),
       h('button',{title:'Smaller text',onclick:()=>{const L=$('#log');L.style.fontSize=(parseFloat(getComputedStyle(L).fontSize)-1)+'px'}},'A-'),
       h('button',{title:'Larger text',onclick:()=>{const L=$('#log');L.style.fontSize=(parseFloat(getComputedStyle(L).fontSize)+1)+'px'}},'A+'),
       h('button',{onclick:()=>navigator.clipboard.writeText(LOG.filter(lmatch).map(r=>(r[2]?'['+r[2]+'] ':'')+r[1]).join('\n'))},'Copy'),
       h('button',{onclick:()=>{const a=h('a',{href:URL.createObjectURL(new Blob([LOG.map(r=>(r[2]?'['+r[2]+'] ':'')+r[1]).join('\n')],{type:'text/plain'})),download:'scanhub-log.txt'});a.click()}},'Save'),
       h('button',{onclick:()=>{LOG=[];LTAGS=new Set();LF='all';ltabs();lredraw()}},'Clear')),
-    h('div',{id:'log'}),h('div',{class:'tstat'},h('span',{id:'tstat'},'dock: drag the top edge to resize')));
+    h('div',{id:'log'}),h('button',{id:'jump',class:'jump',style:'display:none',onclick:()=>{follow=true;const L=$('#log');L.scrollTop=L.scrollHeight;sfol()}},'↓ Latest'),h('div',{class:'tstat'},h('span',{id:'tstat'},'dock: drag the top edge to resize')));
+  const LG=T.querySelector('#log');LG.onscroll=()=>{const near=LG.scrollHeight-LG.scrollTop-LG.clientHeight<30;if(near!==follow){follow=near;sfol()}};
   const rz=h('div',{class:'rsz',title:'Drag to resize'});T.prepend(rz);
   try{const hh=localStorage.getItem('sh-term-h');if(hh)T.style.setProperty('--th',hh+'px')}catch(e){}
   rz.onmousedown=e=>{e.preventDefault();rz.classList.add('drag');const mv=ev=>{const v=Math.max(110,Math.min(innerHeight*.85,innerHeight-ev.clientY));T.style.setProperty('--th',v+'px');pad()};

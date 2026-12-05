@@ -14,6 +14,15 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.13.2] - 2026-12-06
+The live log no longer jumps to the bottom while you read older lines.
+### Fixed
+- Log: scrolling up now stops auto-follow, so new lines no longer pull you back down; scrolling back to the bottom turns follow on again.
+### Added
+- Log: a "Latest" button appears while you are scrolled up and jumps straight to the newest line.
+### Deploy notes
+None
+
 ## [0.13.1] - 2026-12-06
 The Aikido API key can be entered right in the Setup widget.
 ### Changed
