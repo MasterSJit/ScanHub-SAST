@@ -154,3 +154,13 @@ class AikidoTests(unittest.TestCase):
                 sh.do_extra(J(), {"name": "p"}, {"scan": Path(tempfile.mkdtemp()), "bin": None}, "aikido", Path("o"), Path("w"))
         finally:
             sh.CFG.update(old)
+
+
+class AikidoFileTests(unittest.TestCase):
+    def test_scanner_writes_json_and_sarif_import_still_read(self):
+        self.assertTrue(sh.EXTRA["aikido"][1].endswith(".json"))  # the CLI refuses any other extension
+        d = Path(tempfile.mkdtemp())
+        prj = {"name": "p", "dest": str(d)}
+        (d / "p_aikido.sarif").write_text(sarif("x", 5), "utf-8")
+        t = next(x for x in sh.tool_files(prj) if x["tool"] == "Aikido")
+        self.assertEqual((t["file"], t["exists"], t["count"]), ("p_aikido.sarif", True, 1))

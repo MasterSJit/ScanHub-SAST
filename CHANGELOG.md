@@ -14,6 +14,13 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.13.3] - 2026-12-06
+Aikido scan no longer fails with "Not a JSON file".
+### Fixed
+- Aikido: the local scanner only accepts a .json result file, so ScanHub now writes `<name>_aikido.json` (it used `.sarif`). An exported `<name>_aikido.sarif` saved in the folder is still read when no .json exists.
+### Deploy notes
+None
+
 ## [0.13.2] - 2026-12-06
 The live log no longer jumps to the bottom while you read older lines.
 ### Fixed

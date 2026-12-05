@@ -761,7 +761,7 @@ EXTRA = {
     "spotbugs": ("SpotBugs", "spotbugs.sarif", "{spotbugs} -textui -sarif={out} {bin}", (0, 1), (".class", ".jar", ".java")),
     "psalm": ("Psalm", "psalm.sarif", "{psalm} --root={scan} --taint-analysis --report={out} --no-progress --no-cache", (0, 1, 2), (".php", ".phtml")),
     "phpstan": ("PHPStan", "phpstan.json", "{phpstan} analyse {scan} --error-format=json --no-progress --level=5 --memory-limit=1G", (0, 1), (".php", ".phtml")),
-    "aikido": ("Aikido", "aikido.sarif", "{aikido} ephemeral-scan {scan} --result-output {out} --no-snippets --disable-telemetry", (0, 1), ()),  # uploads code to Aikido; the result may be JSON or SARIF
+    "aikido": ("Aikido", "aikido.json", "{aikido} ephemeral-scan {scan} --result-output {out} --no-snippets --disable-telemetry", (0, 1), ()),  # uploads code to Aikido; the result may be JSON or SARIF
     "phpcs": ("PHPCS", "phpcs.json", "{phpcs} --report=json --report-file={out} --ignore=*/vendor/*,*/node_modules/* {scan}", (0, 1, 2), (".php", ".phtml")),
 }
 # scanner key -> id of its install step in the Setup widget
@@ -1153,7 +1153,9 @@ def tool_files(prj):
     out = []
     for t in TOOLS:
         p = dest / names[t]
-        item = {"tool": t, "file": names[t], "exists": p.is_file()}
+        if t == "Aikido" and not p.is_file() and p.with_suffix(".sarif").is_file():
+            p = p.with_suffix(".sarif")  # an exported SARIF the user saved here
+        item = {"tool": t, "file": p.name, "exists": p.is_file()}
         if p.is_file():
             item["size"] = p.stat().st_size
             item["time"] = time.strftime("%Y-%m-%d %H:%M", time.localtime(p.stat().st_mtime))
@@ -1172,6 +1174,8 @@ def build_report(prj, dest, name, files, base, job, opts=None):
     allf, counts = [], {}
     for t in TOOLS:
         p = dest / files[t] if t in files else None
+        if t == "Aikido" and p is not None and not p.exists() and p.with_suffix(".sarif").exists():
+            p = p.with_suffix(".sarif")
         if p is not None and p.exists():
             try:
                 items = PARSERS[t](p, base)
@@ -2437,7 +2441,7 @@ let xId=null;
 async function openExport(id){xId=id;$('#xMsg').textContent='';const l=await api('/api/toolfiles?id='+id);const box=$('#xFiles');box.replaceChildren();
   l.forEach(t=>{const a=h('input',{type:'checkbox','data-t':t.tool});if(t.exists)a.checked=true;else a.disabled=true;
     box.append(h('label',{style:'display:flex;gap:10px;align-items:center;margin:4px 0;color:inherit;opacity:'+(t.exists?1:.5)},a,h('b',{style:'width:90px'},t.tool),
-      h('span',{class:'muted'},t.exists?t.file+' - '+(t.count==null?'unreadable':t.count+' findings')+' - '+t.time:t.file+' (not created'+(t.tool=='Aikido'?' - export from Aikido and save it here':'')+')')))});
+      h('span',{class:'muted'},t.exists?t.file+' - '+(t.count==null?'unreadable':t.count+' findings')+' - '+t.time:t.file+' (not created'+(t.tool=='Aikido'?' - run the Aikido scan, or export a SARIF from Aikido and save it here as <name>_aikido.sarif':'')+')')))});
   $('#dExp').showModal()}
 async function doExport(){const tools=[...document.querySelectorAll('#xFiles input:checked')].map(e=>e.dataset.t);if(!tools.length){alert('Tick at least one tool');return}
   $('#xMsg').textContent='Generating...';$('#xGo').disabled=true;
