@@ -98,10 +98,21 @@ def EXTRA_BIN_DIRS():
     h = Path.home()
     if OSNAME == "windows":
         return [Path(sys.executable).parent / "Scripts", h / "AppData/Roaming/Python/Scripts", h / "scoop/shims"]
-    return [Path("/opt/homebrew/bin"), Path("/usr/local/bin"), h / ".local/bin"]
+    return ([Path("/opt/homebrew/bin"), Path("/usr/local/bin"), h / ".local/bin", h / "go/bin", h / ".composer/vendor/bin",
+             h / ".config/composer/vendor/bin", h / ".gem/ruby/bin"] + sorted(h.glob("Library/Python/*/bin")) + sorted(h.glob(".gem/ruby/*/bin")))
+
+
+MORE_TOOLS = {"bandit": ["bandit"], "gosec": ["gosec"], "brakeman": ["brakeman"], "spotbugs": ["spotbugs"], "mobsf": ["mobsf"],
+              "psalm": ["psalm"], "phpstan": ["phpstan"], "phpcs": ["phpcs"]}
 
 
 def find_tool(kind):
+    if kind in MORE_TOOLS:
+        for n in MORE_TOOLS[kind]:
+            w = shutil.which(n) or next((str(d / x) for d in EXTRA_BIN_DIRS() for x in (n, n + ".exe", n + ".bat") if (d / x).is_file()), None)
+            if w:
+                return w
+        return None
     key = {"semgrep": "semgrep", "codeql": "codeql", "sonar": "sonar_scanner", "jadx": "jadx", "snyk": "snyk", "bearer": "bearer"}[kind]
     p = (CFG.get(key) or "").strip()
     if p and Path(p).is_file():
@@ -1369,9 +1380,35 @@ def setup_info(mode=None):
         None if brew else (LINKS["jadx"] if OSNAME != "mac" else "Install Homebrew from https://brew.sh, then reopen Setup"))
     npm = shutil.which("npm")
     add("bearer", "Bearer CLI - optional extra scanner, runs locally (Java, JS/TS, Python, PHP, Ruby, Go)", find_tool("bearer"),
-        [brew, "install", "bearer/tap/bearer"] if brew else None, None if brew else "https://docs.bearer.com/guides/installation/", optional=True)
+        [[brew, "tap", "bearer/tap"], [brew, "install", "bearer/tap/bearer"]] if brew else None,  # newer Homebrew needs the tap added first
+         None if brew else "https://docs.bearer.com/guides/installation/", optional=True)
     add("snyk", "Snyk CLI - optional; Snyk Code uploads your code to Snyk's cloud. After installing run 'snyk auth' once", find_tool("snyk"),
         [brew, "install", "snyk-cli"] if brew else ([npm, "install", "-g", "snyk"] if npm else None), None, optional=True)
+    py = [sys.executable, "-m", "pip", "install", "--user"]
+    gem, go, comp = shutil.which("gem"), shutil.which("go"), shutil.which("composer")
+    more = "Optional extra tool (install only; ScanHub does not run it yet)"
+    add("bandit", f"Bandit - Python security linter. {more}", find_tool("bandit"), py + ["bandit"], None, optional=True)
+    add("gosec", f"gosec - Go security checker. {more}", find_tool("gosec"),
+        [brew, "install", "gosec"] if brew else ([go, "install", "github.com/securego/gosec/v2/cmd/gosec@latest"] if go else None),
+        "Install Go (https://go.dev/dl/) then: go install github.com/securego/gosec/v2/cmd/gosec@latest", optional=True)
+    add("brakeman", f"Brakeman - Ruby on Rails scanner. {more}", find_tool("brakeman"),
+        [gem, "install", "--user-install", "brakeman"] if gem else None,  # not in Homebrew core
+        "Install Ruby then: gem install brakeman", optional=True)
+    add("spotbugs", f"SpotBugs - Java bytecode bugs (needs Java). {more}", find_tool("spotbugs"),
+        [brew, "install", "spotbugs"] if brew else None, "https://github.com/spotbugs/spotbugs/releases (unzip, add bin to PATH)", optional=True)
+    add("mobsf", f"MobSF - mobile app (APK/IPA) security framework, runs as a web server in Docker. {more}",
+        bool(shutil.which("docker")) and subprocess.run(["docker", "image", "inspect", "opensecurity/mobile-security-framework-mobsf"],
+                                                         capture_output=True).returncode == 0 if shutil.which("docker") else False,
+        ["docker", "pull", "opensecurity/mobile-security-framework-mobsf:latest"] if shutil.which("docker") else None,
+        "Install Docker first (https://www.docker.com/products/docker-desktop/), then docker pull opensecurity/mobile-security-framework-mobsf", optional=True)
+    add("psalm", f"Psalm - PHP static analysis (security taint analysis). {more}", find_tool("psalm"),
+        [comp, "global", "require", "vimeo/psalm"] if comp else None, "Install PHP + Composer (https://getcomposer.org) then: composer global require vimeo/psalm", optional=True)
+    add("phpstan", f"PHPStan - PHP static analysis. {more}", find_tool("phpstan"),
+        [brew, "install", "phpstan"] if brew else ([comp, "global", "require", "phpstan/phpstan"] if comp else None),
+        "Install PHP + Composer then: composer global require phpstan/phpstan", optional=True)
+    add("phpcs", f"PHP_CodeSniffer - PHP coding standard / style checker. {more}", find_tool("phpcs"),
+        [brew, "install", "php-code-sniffer"] if brew else ([comp, "global", "require", "squizlabs/php_codesniffer"] if comp else None),
+        "Install PHP + Composer then: composer global require squizlabs/php_codesniffer", optional=True)
     if mode == "docker":
         add("docker", "Docker", shutil.which("docker"), None, LINKS["docker"])
     if mode == "direct":
@@ -1565,9 +1602,10 @@ def run_setup(steps, mode, packs):
                         if rc:
                             raise Fail(f"Could not download codeql/{p}-queries (exit {rc})")
                 elif st["cmd"]:
-                    rc = run_cmd(job, st["cmd"])
-                    if rc:
-                        raise Fail(f"Command exited with code {rc}")
+                    for c in (st["cmd"] if isinstance(st["cmd"][0], list) else [st["cmd"]]):
+                        rc = run_cmd(job, c)
+                        if rc:
+                            raise Fail(f"Command exited with code {rc}")
                 else:
                     raise Skip("Install this one yourself: " + (st["manual"] or "no automatic install on this system"))
                 job.step(sid, "done")
@@ -2189,7 +2227,7 @@ async function openSetup(mode){
     ...s.steps.map(x=>{const can=!!(x.cmd||x.internal);const a={type:'checkbox',id:'st_'+x.id};if(!x.present&&can&&!x.optional)a.checked='';if(!can)a.disabled='';const cb=h('input',a);sIds.push(x.id);
       return h('div',{class:'srow'},cb,h('div',{},h('span',{},x.title+'  '),h('span',{class:x.present?'ok':'bad'},x.present?'✓ ready':(x.id==='codeql-packs'?'':'✗ missing')),h('span',{id:'ss_'+x.id,class:'muted'}),
         ...(x.id==='codeql-packs'&&x.cmd?[h('div',{},h('small',{},'packs, comma separated:'),h('input',{type:'text',id:'packs',value:'java',style:'width:260px;margin-top:3px'}))]:[]),
-        ...(x.cmd&&x.id!=='codeql-packs'?[h('small',{},'$ '+x.cmd.join(' '))]:[]),...(x.internal?[h('small',{},x.id==='sonar-install'?'downloads from binaries.sonarsource.com, checks the checksum, unpacks':(s.mode==='docker'?'docker start / docker run sonarqube:community':'runs the SonarQube start script in the background'))]:[]),
+        ...(x.cmd&&x.id!=='codeql-packs'?[h('small',{},'$ '+(Array.isArray(x.cmd[0])?x.cmd.map(c=>c.join(' ')).join(' && '):x.cmd.join(' ')))]:[]),...(x.internal?[h('small',{},x.id==='sonar-install'?'downloads from binaries.sonarsource.com, checks the checksum, unpacks':(s.mode==='docker'?'docker start / docker run sonarqube:community':'runs the SonarQube start script in the background'))]:[]),
         ...(!can&&!x.present?[h('small',{style:'color:var(--warn)'},'install yourself: '+x.manual)]:[])))}));
   if(!$('#dSetup').open)$('#dSetup').showModal();
   $('#sStart').style.display=s.mode==='external'?'none':'';
