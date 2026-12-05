@@ -14,6 +14,13 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.10.4] - 2026-12-05
+A "Regenerate report" button rebuilds the combined report without scanning again.
+### Added
+- Scan row: "Regenerate report" rebuilds the combined report from the tool results already saved (use it after adding an Aikido import, fixing a file or updating ScanHub). Disabled while a scan runs.
+### Deploy notes
+None
+
 ## [0.10.3] - 2026-12-05
 CSV and PDF/print exports now carry the full details of every finding.
 ### Fixed

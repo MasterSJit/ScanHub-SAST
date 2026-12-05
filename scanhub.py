@@ -2393,7 +2393,7 @@ function show(id){
     h('div',{class:'muted'},'Reports folder: '+p.dest),h('h3',{},'Sources'),drop,
     h('div',{class:'row'},sp,h('button',{class:'g',onclick:async()=>{await api('/api/source',{id,source:sp.value});await load(1);show(id)}},'Set sources'),h('button',{class:'g',onclick:async()=>{const f=await pickFolder();if(f){sp.value=(sp.value.trim()?sp.value.trim()+'\n':'')+f;await api('/api/source',{id,source:sp.value});await load(1);show(id)}}},'Pick folder...'))),
   h('section',{class:'card'},h('h3',{},'Scan'),
-    h('div',{class:'row'},...ALLT.map(k=>cb(k,k=='semgrep'||k=='codeql'||k=='sonarqube')),h('button',{id:'run',onclick:()=>run(id,false)},'▶ Run scan'),h('button',{id:'rep',class:'g',onclick:()=>openExport(id)},'Export report…'),h('button',{id:'stop',class:'r',onclick:()=>api('/api/cancel',{id})},'Stop')),
+    h('div',{class:'row'},...ALLT.map(k=>cb(k,k=='semgrep'||k=='codeql'||k=='sonarqube')),h('button',{id:'run',onclick:()=>run(id,false)},'▶ Run scan'),h('button',{id:'regen',class:'g',title:'Rebuild the combined report from the results already on disk, without scanning again',onclick:()=>api('/api/run',{id,steps:[],report_only:true})},'↻ Regenerate report'),h('button',{id:'rep',class:'g',onclick:()=>openExport(id)},'Export report…'),h('button',{id:'stop',class:'r',onclick:()=>api('/api/cancel',{id})},'Stop')),
     cmdPanel(id)),
   h('section',{class:'card'},h('div',{id:'steps',class:'row'}),h('div',{id:'files',class:'row'}),
     ));
@@ -2449,7 +2449,7 @@ function setStatus(s){
   const st=$('#steps');if(!st)return;
   st.replaceChildren(...STEPS.filter(k=>s.steps[k]).map(k=>h('span',{class:'pill '+s.steps[k]},k+': '+s.steps[k])));
   const f=$('#files');f.replaceChildren(...(s.files.length?[h('span',{class:'muted'},'Files:')]:[]),...s.files.map(x=>h('a',{href:'/api/file?id='+s.id+'&name='+encodeURIComponent(x)+(x.endsWith('.html')?'&view=1':''),target:'_blank'},x)),...(s.sonar_link?[h('a',{href:s.sonar_link,target:'_blank'},'SonarQube dashboard ↗')]:[]));
-  ['run','rep'].forEach(i=>$('#'+i)&&($('#'+i).disabled=s.running));$('#stop')&&($('#stop').disabled=!s.running)}
+  ['run','rep','regen'].forEach(i=>$('#'+i)&&($('#'+i).disabled=s.running));$('#stop')&&($('#stop').disabled=!s.running)}
 
 function toggleNav(){const r=document.documentElement;if(r.dataset.nav==='c')delete r.dataset.nav;else r.dataset.nav='c';try{localStorage.setItem('sh-nav',r.dataset.nav||'')}catch(e){}}
 document.addEventListener('keydown',e=>{if(e.key==='['&&!/INPUT|TEXTAREA|SELECT/.test((document.activeElement||{}).tagName||''))toggleNav()});
