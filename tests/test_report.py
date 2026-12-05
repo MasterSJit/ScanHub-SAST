@@ -143,6 +143,16 @@ class AikidoTests(unittest.TestCase):
         (d / "b.sarif").write_text(sarif("x", 5), "utf-8")
         self.assertEqual(sh.parse_aikido(str(d / "b.sarif"), d)[0]["tool"], "Aikido")
 
+    def test_numeric_severity_secret_cwe_and_fix(self):
+        d = Path(tempfile.mkdtemp())
+        (d / "a.json").write_text(json.dumps({"issues": [
+            {"type": "leaked_secret", "file": "src/k.py", "line": 3, "aikido_severity": 85, "title": "AWS key", "remediation": "Rotate it"},
+            {"type": "sast", "file": "src/b.py", "line": 9, "aikido_severity": 40, "title": "Weak hash"}]}), "utf-8")
+        f = sorted(sh.parse_aikido(str(d / "a.json"), d), key=lambda x: x["line"])
+        self.assertEqual((f[0]["sev"], f[0]["cwe"]), ("High", {798}))
+        self.assertEqual(f[1]["sev"], "Medium")
+        self.assertIn("Rotate", f[0].get("fix", ""))
+
     def test_listed_once_and_needs_key(self):
         self.assertEqual(sh.TOOLS.count("Aikido"), 1)
         self.assertIn("aikido", [x["id"] for x in sh.setup_info()["steps"]])

@@ -14,6 +14,16 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.18.0] - 2026-12-06
+Scroll positions survive a refresh, and Aikido findings get proper severity, fix and CWE.
+### Added
+- Scroll memory: the sidebar, the main panel and the log scroll position (plus follow/stay state) are saved per project in browser storage and restored after a refresh; the same project reopens.
+### Fixed
+- Sidebar scroll is saved on its own key and restored until you scroll, so it no longer snaps back to the top.
+- Aikido JSON: numeric `aikido_severity` maps to Critical/High/Medium/Low (was all Medium), leaked secrets get CWE-798, remediation shows as the fix.
+### Deploy notes
+None
+
 ## [0.17.0] - 2026-12-06
 Terminal keys now really work, the project panel starts empty, and the sidebar scrolls on its own.
 ### Fixed
