@@ -14,6 +14,18 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.9.0] - 2026-12-05
+Seven more scanners in the Scan row, install-on-run, and a header that fits every screen.
+### Added
+- Scan row now lists every tool, installed or not: Bandit, gosec, Brakeman, SpotBugs, Psalm, PHPStan and PHPCS next to Semgrep, CodeQL, SonarQube, Snyk and Bearer. A tick shows "installed"; a missing tool says "(installs on run)". Tools that match the detected languages (Python, Go, PHP) are pre-ticked when installed.
+- Press Run scan with a missing tool ticked and ScanHub installs it first (same command as the Setup widget), then runs it; if that cannot be done the step is skipped with the reason. Applies to Semgrep, CodeQL, sonar-scanner, Snyk and Bearer too.
+- Their results join the report and Export dialog (files `<name>_bandit.sarif`, `_gosec.sarif`, `_brakeman.sarif`, `_spotbugs.sarif`, `_psalm.sarif`, `_phpstan.json`, `_phpcs.json`). A tool is skipped with a note when the project has nothing it can scan (e.g. Brakeman without Rails).
+### Changed
+- Header: the many tool chips are one "tools 7/13" chip that opens a list; header, cards, buttons, dialogs and the report page adapt to tablets and phones.
+- MobSF stays install-only (it needs its own server and API key).
+### Deploy notes
+None. Installing on run uses brew / pip / gem / composer / go as shown in Setup.
+
 ## [0.8.1] - 2026-12-05
 Setup widget: Bearer install fixed, eight more tools added.
 ### Added
