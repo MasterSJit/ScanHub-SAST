@@ -14,6 +14,17 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.8.0] - 2026-12-05
+Scan every language in a project, not just the main one.
+### Added
+- CodeQL now runs once for EVERY supported language found (Go, Java/Kotlin, JS/TS, Python, C#, C/C++, Ruby, Swift, Rust), downloads any missing official query pack itself, and merges the results into one SARIF. A language that fails is reported and the others continue.
+- More languages detected and given Semgrep rule packs: PHP, HTML/templates (XSS pack), Terraform, Dockerfile, Kubernetes YAML, Rust, plus secrets scanning (p/secrets) on every file type. Detected-only: CSS, shell, SQL, Scala, Dart, Elixir, Lua, Perl, R, Solidity and others (Semgrep, SonarQube and Bearer still read them).
+- A single file of any type (not just WAR/JAR/ZIP) can be a source; it is scanned as source code.
+### Changed
+- The default CodeQL command shown in the box is a note plus the per-language template; a hand-edited CodeQL command still runs exactly as written (single language).
+### Deploy notes
+None. First run may download CodeQL query packs for each language found.
+
 ## [0.7.1] - 2026-12-05
 Folders can now be added (a dropped folder used to become an empty file and fail).
 ### Added

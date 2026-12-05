@@ -148,10 +148,16 @@ def split_paths(text):
     return [x.strip().strip('"') for x in re.split(r"[\r\n]+", text or "") if x.strip()]
 
 
-EXTRA_LANGS = {"php": (".php", ".phtml")}  # languages Semgrep knows but CodeQL does not
+EXTRA_LANGS = {  # languages Semgrep / Sonar / Bearer know but CodeQL does not (detected so they show up and get their rule packs)
+    "php": (".php", ".phtml"), "html-templates": (".html", ".htm", ".jsp", ".jspx", ".ejs", ".hbs", ".twig", ".vue", ".svelte", ".erb", ".cshtml", ".razor"),
+    "css": (".css", ".scss", ".less"), "shell": (".sh", ".bash", ".zsh", ".ps1", ".bat"), "terraform": (".tf", ".tfvars"),
+    "docker": ("dockerfile",), "yaml-config": (".yml", ".yaml", ".json", ".xml", ".properties", ".toml", ".ini", ".env"),
+    "scala": (".scala",), "dart": (".dart",), "elixir": (".ex", ".exs"), "lua": (".lua",), "perl": (".pl", ".pm"), "r": (".r",),
+    "sql": (".sql",), "solidity": (".sol",), "apex": (".cls", ".trigger"), "objective-c": (".m", ".mm"), "groovy": (".groovy", ".gradle")}
 SEMGREP_PACKS = {"java-kotlin": ["p/java", "p/kotlin"], "javascript-typescript": ["p/javascript"], "python": ["p/python"],
                  "csharp": ["p/csharp"], "go": ["p/golang"], "cpp": ["p/c"], "ruby": ["p/ruby"], "swift": ["p/swift"],
-                 "php": ["p/php"]}
+                 "php": ["p/php"], "html-templates": ["p/xss"], "terraform": ["p/terraform"], "docker": ["p/dockerfile"],
+                 "yaml-config": ["p/kubernetes"], "rust": ["p/rust"]}
 VENDOR_EXCLUDES = ["*.min.js", "node_modules", "jquery*", "fusioncharts*", "highcharts*", "bootstrap*", "tinymce*", "ext-all*"]
 MARKERS = {"androidmanifest.xml": "Android", "pom.xml": "Maven", "build.gradle": "Gradle", "package.json": "Node",
            "composer.json": "PHP/Composer", "requirements.txt": "Python", "go.mod": "Go", "gemfile": "Ruby"}
@@ -199,7 +205,7 @@ def detect_profile(sources):
             if base.endswith(".csproj"):
                 kinds.add(".NET")
             for k, exts in {**LANGS, **EXTRA_LANGS}.items():
-                if e in exts:
+                if e in exts or base in exts or (base.startswith("dockerfile") and k == "docker"):
                     cnt[k] = cnt.get(k, 0) + 1
     java = cnt.get("java-kotlin", 0) > 0
     cq = {k: v for k, v in cnt.items() if k in PACKS}
@@ -379,7 +385,11 @@ def prepare_one(job, src, ext, scan, work, stem, ctx, bins):
         raise Fail(f"{src.name} is an empty file. This usually means a folder was dropped into the browser (browsers upload folders as empty files). "
                    "Remove it and use 'Pick folder...' or type the folder path in the Sources box.")
     if suf not in ARCH:
-        raise Fail(f"Unsupported file type '{suf}' ({src.name}). Use WAR, JAR, EAR, APK, ZIP or a folder.")
+        job.log(f"{src.name}: not an archive, scanning it as a source file")
+        scan.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, scan / src.name)
+        bins.append(str(scan))
+        return
     ext.mkdir(parents=True)
     job.log(f"Extracting {src.name} ...")
     try:
@@ -454,9 +464,10 @@ def default_cmds(prj=None):
         sonar += " -Dsonar.java.binaries={bin} {libs}"
     return {
         # --timeout/--max-target-bytes/--exclude stop huge libraries (jquery, fusioncharts, giant decompiled files) from stalling the scan
-        "semgrep": ("{semgrep} scan --metrics off --disable-version-check " + packs +
+        "semgrep": ("{semgrep} scan --metrics off --disable-version-check " + packs + " --config p/secrets" * ("p/secrets" not in packs) +
                     " --timeout 20 --timeout-threshold 3 --max-target-bytes 1000000 " + excl + " --json -o {out} ."),
-        "codeql": (f"{{codeql}} database create {{db}} --language={cq_lang} --source-root {{scan}} --overwrite{cq_mode}\n"
+        "codeql": ("# ScanHub runs the two lines below once for EVERY detected language (go, python, java, js, rust, ...) and merges the results.\n" +
+                   f"{{codeql}} database create {{db}} --language={cq_lang} --source-root {{scan}} --overwrite{cq_mode}\n"
                    f"{{codeql}} database analyze {{db}} {cq_suite} --format=sarif-latest --output {{out}} --threads=0"),
         "sonarqube": sonar,
         "bearer": "{bearer} scan {scan} --format sarif --output {out} --quiet --disable-version-check --exit-code 0",  # local, nothing uploaded
@@ -535,9 +546,9 @@ def do_snyk(job, prj, ctx, out, work):
 
 LANGS = {"java-kotlin": (".java", ".kt"), "javascript-typescript": (".js", ".jsx", ".ts", ".tsx", ".mjs"),
          "python": (".py",), "csharp": (".cs",), "go": (".go",),
-         "cpp": (".c", ".cc", ".cpp", ".h", ".hpp"), "ruby": (".rb",), "swift": (".swift",)}
+         "cpp": (".c", ".cc", ".cpp", ".h", ".hpp"), "ruby": (".rb",), "swift": (".swift",), "rust": (".rs",)}
 PACKS = {"java-kotlin": "java", "javascript-typescript": "javascript", "python": "python",
-         "csharp": "csharp", "go": "go", "cpp": "cpp", "ruby": "ruby", "swift": "swift"}
+         "csharp": "csharp", "go": "go", "cpp": "cpp", "ruby": "ruby", "swift": "swift", "rust": "rust"}
 
 
 def detect_lang(scan, java_input):
@@ -555,8 +566,72 @@ def detect_lang(scan, java_input):
     return best if cnt[best] else None
 
 
+def detect_langs(scan, java_input):
+    """Every CodeQL-supported language present, most files first (Java first for decompiled input)."""
+    cnt = {k: 0 for k in LANGS}
+    for root, dirs, files in os.walk(scan):
+        dirs[:] = [d for d in dirs if d not in ("node_modules", ".git", "vendor", "target")]
+        for f in files:
+            e = os.path.splitext(f)[1].lower()
+            for k, exts in LANGS.items():
+                if e in exts:
+                    cnt[k] += 1
+    order = sorted((k for k in cnt if cnt[k]), key=lambda k: -cnt[k])
+    if java_input and "java-kotlin" in order:
+        order.remove("java-kotlin")
+        order.insert(0, "java-kotlin")
+    return order, cnt
+
+
+def codeql_all(job, prj, ctx, out, work, exe):
+    """Default CodeQL run: one database + analysis per detected language, results merged into one SARIF."""
+    langs, cnt = detect_langs(ctx["scan"], ctx["java_input"])
+    if not langs:
+        raise Skip("CodeQL: no CodeQL-supported language found (it has no PHP / HTML / CSS support; Semgrep and SonarQube cover those).")
+    job.log("CodeQL languages: " + ", ".join(f"{l} ({cnt[l]} files)" for l in langs))
+    try:
+        have = subprocess.run([exe, "resolve", "packs"], capture_output=True, text=True, timeout=120).stdout
+    except Exception:
+        have = ""
+    runs, done = [], []
+    for lang in langs:
+        if job.cancel:
+            break
+        pack = PACKS[lang]
+        if f"codeql/{pack}-queries" not in have:
+            job.log(f"Downloading CodeQL query pack codeql/{pack}-queries ...", "warn")
+            try:
+                run_lines(job, f"{{codeql}} pack download codeql/{pack}-queries", {"codeql": exe}, str(work))
+            except Fail:
+                job.log(f"Skipping {lang}: could not download codeql/{pack}-queries.", "err")
+                continue
+        part = work / f"codeql-{lang}.sarif"
+        mode = " --build-mode=none" if lang in ("java-kotlin", "csharp", "rust") else ""
+        tpl = (f"{{codeql}} database create {{db}} --language={lang} --source-root {{scan}} --overwrite{mode}\n"
+               f"{{codeql}} database analyze {{db}} codeql/{pack}-queries:codeql-suites/{pack}-security-extended.qls "
+               f"--format=sarif-latest --output {{out}} --threads=0")
+        job.log(f"---- CodeQL: {lang} ----", "step")
+        try:
+            run_lines(job, tpl, {"codeql": exe, "scan": ctx["scan"], "out": part, "work": work, "db": work / f"codeql-db-{lang}"}, str(work))
+        except Fail as e:
+            job.log(f"CodeQL {lang} failed: {e}", "err")
+            continue
+        if part.exists():
+            try:
+                runs += json.loads(part.read_text("utf-8")).get("runs", [])
+                done.append(lang)
+            except Exception as e:
+                job.log(f"Could not read {part.name}: {e}", "err")
+    if not runs and not done:
+        raise Fail("CodeQL produced no results for any language (see the messages above).")
+    out.write_text(json.dumps({"version": "2.1.0", "runs": runs}), "utf-8")
+    job.log(f"CodeQL finished for: {', '.join(done)}")
+
+
 def do_codeql(job, prj, ctx, out, work):
     tpl, exe = get_tpl(prj, "codeql"), find_tool("codeql")
+    if exe and not (prj.get("cmds") or {}).get("codeql"):
+        return codeql_all(job, prj, ctx, out, work, exe)
     if "{codeql}" in tpl and not exe:
         raise Skip("CodeQL not found. Install it or set its path in Settings.")
     lang = detect_lang(ctx["scan"], ctx["java_input"])
