@@ -2312,6 +2312,9 @@ main>.card:last-child{flex:1;min-height:340px}
 .term #log{flex:1;min-height:0;max-height:none;border-radius:0}.term.max{height:calc(100vh - 56px)}.term.hid{display:none}
 .term.min{height:auto}.term.min #log,.term.min .tstat,.term.min .rsz{display:none}
 .term:focus{outline:none}.term:focus-within .tbar{box-shadow:inset 0 -2px 0 var(--a1)}
+.khint{position:relative;display:inline-grid;place-items:center;width:20px;height:20px;border-radius:50%;border:1px solid var(--line);color:var(--muted);font-size:12px;font-weight:700;cursor:help;flex:none}
+.khint:hover{border-color:var(--a1);color:var(--text)}.kpop{display:none;position:absolute;left:0;bottom:calc(100% + 8px);z-index:30;min-width:300px;max-height:calc(100vh - var(--th,280px) - 80px);overflow:auto;text-align:left;background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:12px;padding:10px 16px;box-shadow:0 12px 40px #0008;font-weight:400;cursor:default}
+.khint:hover .kpop,.khint:focus .kpop{display:block}.kpop small{display:block;color:var(--muted);margin-bottom:6px}.kpop td{padding:2px 14px 2px 0;font-size:13px;white-space:nowrap}.kpop kbd{background:var(--bg);border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;padding:0 6px;font:12px ui-monospace,Menlo,monospace}
 #khelp{position:absolute;z-index:6;left:50%;top:50%;transform:translate(-50%,-50%);max-height:90%;overflow:auto;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 18px;box-shadow:0 12px 40px #0008;font-size:13px}#khelp td{padding:2px 12px 2px 0}#khelp kbd{background:var(--bg);border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;padding:0 6px;font:12px ui-monospace,Menlo,monospace}
 .selbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}.selbar .sp{flex:1}button.sm{padding:3px 11px;font-size:12px}
 .tools{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin-bottom:10px}
@@ -2518,7 +2521,7 @@ function termBox(){
   if(!$('#showlog'))document.body.append(h('button',{id:'showlog',onclick:()=>{$('#term').classList.remove('hid');$('#showlog').style.display='none'}},'▣ Show log'));
   const T=h('div',{id:'term',class:'term',tabindex:'0'},
     h('div',{class:'tbar'},h('span',{class:'dots'},h('i',{class:'r',title:'Hide the log (button bottom-right brings it back)',onclick:()=>tstate('hid')}),h('i',{class:'y',title:'Minimize / restore',onclick:()=>tstate('min')}),h('i',{class:'g',title:'Maximize / restore (Esc)',onclick:()=>tstate('max')})),
-      h('b',{},'live log'),h('span',{class:'tabs',id:'ttabs'}),h('span',{class:'sp2'}),
+      h('b',{},'live log'),h('span',{class:'khint',tabindex:'-1'},'?',h('div',{class:'kpop'},h('b',{},'Log keyboard shortcuts'),h('small',{},'click the log first, then press a key'),h('table',{},...KEYS.map(k=>h('tr',{},h('td',{},h('kbd',{},k[0])),h('td',{},k[1])))))),h('span',{class:'tabs',id:'ttabs'}),h('span',{class:'sp2'}),
       h('input',{type:'search',placeholder:'search...',oninput:e=>{LQ=e.target.value.toLowerCase();lredraw()}}),
       h('label',{},h('input',{type:'checkbox',id:'fol',checked:'',onchange:e=>{follow=e.target.checked;if(follow)$('#log').scrollTop=$('#log').scrollHeight;sfol()}}),' follow'),
       h('label',{},h('input',{type:'checkbox',checked:'',onchange:e=>$('#log').classList.toggle('nowrap',!e.target.checked)}),' wrap'),

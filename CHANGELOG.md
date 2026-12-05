@@ -14,6 +14,13 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.16.1] - 2026-12-06
+A small ? in the log bar shows all log shortcuts on hover.
+### Added
+- Log dock: a small `?` next to "live log"; hovering it (or focusing it) shows every keyboard shortcut with its description. The log keys themselves are unchanged.
+### Deploy notes
+None
+
 ## [0.16.0] - 2026-12-06
 Single-key controls in the terminal where ScanHub runs.
 ### Added
