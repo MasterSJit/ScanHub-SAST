@@ -14,6 +14,13 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.12.2] - 2026-12-06
+Report rows show the message on one trimmed line; the full text shows when a row is opened.
+### Changed
+- Report: a collapsed row trims its message to one line (with ...); opening the row (and print / PDF) shows the whole message.
+### Deploy notes
+None
+
 ## [0.12.1] - 2026-12-06
 Regenerate report keeps the code snippets even when the extracted source copy is gone.
 ### Fixed
