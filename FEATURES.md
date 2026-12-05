@@ -3,10 +3,11 @@
 ## Inputs
 - WAR, JAR, EAR, APK, ZIP, a folder (native "Pick folder..." button) or any single source file; several inputs at once.
 - Language detection (Java, Kotlin, JS/TS, Python, Go, PHP, Ruby, Rust, C/C++, C#, Swift and more); commands adapt to what is found.
-- Aikido results can be imported as SARIF.
+- Aikido results can be imported as SARIF or JSON.
 
 ## Scanners
 - Semgrep, CodeQL (one database and analysis per language, merged), SonarQube, Snyk Code, Bearer.
+- Aikido Local Scanner (optional; uploads code to Aikido; needs the binary from your Aikido account and an API key in Settings).
 - Extra: Bandit, gosec, Brakeman, SpotBugs, Psalm, PHPStan, PHP_CodeSniffer. MobSF install only.
 - Every tool shows in the Scan row (installed tick or "installs on run"); missing tools install before they run.
 - Editable command per tool with placeholders and "Reset to default".
