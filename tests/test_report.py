@@ -131,3 +131,26 @@ class RegenerateTests(unittest.TestCase):
         data = json.loads(re.search(r'id=data>(.*?)</script>', page, re.S).group(1))
         self.assertTrue(data["sn"], "snippet missing after regenerate")
         self.assertTrue((dest / "p_work" / "src").is_dir())
+
+
+class AikidoTests(unittest.TestCase):
+    def test_parse_local_scanner_json_and_sarif(self):
+        d = Path(tempfile.mkdtemp())
+        (d / "a.json").write_text(json.dumps({"issues": [{"file": "src/A.java", "line": 7, "severity": "high", "rule": "sql-injection",
+                                                          "title": "SQL injection", "cwe": "CWE-89"}]}), "utf-8")
+        f = sh.parse_aikido(str(d / "a.json"), d)
+        self.assertEqual((f[0]["tool"], f[0]["line"], f[0]["sev"], f[0]["cwe"]), ("Aikido", 7, "High", {89}))
+        (d / "b.sarif").write_text(sarif("x", 5), "utf-8")
+        self.assertEqual(sh.parse_aikido(str(d / "b.sarif"), d)[0]["tool"], "Aikido")
+
+    def test_listed_once_and_needs_key(self):
+        self.assertEqual(sh.TOOLS.count("Aikido"), 1)
+        self.assertIn("aikido", [x["id"] for x in sh.setup_info()["steps"]])
+        old = dict(sh.CFG)
+        sh.CFG["aikido_key"] = ""
+        os.environ.pop("AIKIDO_API_KEY", None)
+        try:
+            with self.assertRaises(sh.Skip):
+                sh.do_extra(J(), {"name": "p"}, {"scan": Path(tempfile.mkdtemp()), "bin": None}, "aikido", Path("o"), Path("w"))
+        finally:
+            sh.CFG.update(old)

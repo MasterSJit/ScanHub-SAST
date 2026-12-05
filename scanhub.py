@@ -52,7 +52,7 @@ STEPS = ["prepare", "semgrep", "codeql", "sonarqube", "report"]
 DEFAULT_CFG = {
     "semgrep": "", "codeql": "", "sonar_scanner": "", "jadx": "", "snyk": "", "bearer": "",
     "semgrep_configs": "p/security-audit,p/owasp-top-ten",
-    "sonar_url": "http://localhost:9000", "sonar_token": "",
+    "sonar_url": "http://localhost:9000", "sonar_token": "", "aikido": "", "aikido_key": "",
     "sonar_mode": "",  # docker | direct | external ("" = not chosen yet)
     "sonar_home": "~/sonarqube", "setup_done": "",
     "update_url": "", "update_auto": "1",  # manifest URL / folder, and whether to look for updates by itself
@@ -104,10 +104,14 @@ def EXTRA_BIN_DIRS():
 
 
 MORE_TOOLS = {"bandit": ["bandit"], "gosec": ["gosec"], "brakeman": ["brakeman"], "spotbugs": ["spotbugs"], "mobsf": ["mobsf"],
-              "psalm": ["psalm"], "phpstan": ["phpstan"], "phpcs": ["phpcs"]}
+              "psalm": ["psalm"], "phpstan": ["phpstan"], "phpcs": ["phpcs"], "aikido": ["aikido-local-scanner"]}
 
 
 def find_tool(kind):
+    if kind == "aikido":
+        cp = (CFG.get("aikido") or "").strip()
+        if cp and Path(cp).is_file():
+            return cp
     if kind in MORE_TOOLS:
         for n in MORE_TOOLS[kind]:
             w = shutil.which(n) or next((str(d / x) for d in EXTRA_BIN_DIRS() for x in (n, n + ".exe", n + ".bat") if (d / x).is_file()), None)
@@ -305,7 +309,7 @@ def run_cmd(job, cmd, cwd=None):
         re.sub(r"(sonar\.(token|login|password)=).*", r"\1****", c)
     job.log("$ " + " ".join(mask(c) for c in cmd), "cmd")
     kw = dict(cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-              encoding="utf-8", errors="replace", bufsize=1, env={**os.environ, "PYTHONUNBUFFERED": "1", "NO_COLOR": "1", "TERM": "dumb"})
+              encoding="utf-8", errors="replace", bufsize=1, env={**os.environ, "PYTHONUNBUFFERED": "1", "NO_COLOR": "1", "TERM": "dumb", **({"AIKIDO_API_KEY": CFG["aikido_key"]} if CFG.get("aikido_key") else {})})
     if IS_WIN:
         kw["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
     else:
@@ -454,7 +458,7 @@ def prepare_one(job, src, ext, scan, work, stem, ctx, bins):
 
 
 # ───────────────────────── editable command templates ─────────────────────────
-PLACEHOLDERS = ["semgrep", "codeql", "sonar", "snyk", "bearer", "bandit", "gosec", "brakeman", "spotbugs", "psalm", "phpstan", "phpcs", "scan", "out", "work", "db", "lang", "suite", "buildmode",
+PLACEHOLDERS = ["semgrep", "codeql", "sonar", "snyk", "bearer", "aikido", "bandit", "gosec", "brakeman", "spotbugs", "psalm", "phpstan", "phpcs", "scan", "out", "work", "db", "lang", "suite", "buildmode",
                 "key", "name", "url", "token", "wd", "bin", "libs"]
 
 
@@ -757,6 +761,7 @@ EXTRA = {
     "spotbugs": ("SpotBugs", "spotbugs.sarif", "{spotbugs} -textui -sarif={out} {bin}", (0, 1), (".class", ".jar", ".java")),
     "psalm": ("Psalm", "psalm.sarif", "{psalm} --root={scan} --taint-analysis --report={out} --no-progress --no-cache", (0, 1, 2), (".php", ".phtml")),
     "phpstan": ("PHPStan", "phpstan.json", "{phpstan} analyse {scan} --error-format=json --no-progress --level=5 --memory-limit=1G", (0, 1), (".php", ".phtml")),
+    "aikido": ("Aikido", "aikido.sarif", "{aikido} ephemeral-scan {scan} --result-output {out} --no-snippets --disable-telemetry", (0, 1), ()),  # uploads code to Aikido; the result may be JSON or SARIF
     "phpcs": ("PHPCS", "phpcs.json", "{phpcs} --report=json --report-file={out} --ignore=*/vendor/*,*/node_modules/* {scan}", (0, 1, 2), (".php", ".phtml")),
 }
 # scanner key -> id of its install step in the Setup widget
@@ -793,7 +798,9 @@ def do_extra(job, prj, ctx, key, out, work):
         raise Skip("Brakeman only scans Ruby on Rails apps; none found.")
     if key == "spotbugs" and not ctx.get("java_input") and not has_ext(ctx["scan"], (".class", ".jar")):
         raise Skip("SpotBugs needs compiled Java classes (a WAR/JAR/APK); only source was found.")
-    if not has_ext(ctx["scan"], exts):
+    if key == "aikido" and not (CFG.get("aikido_key") or os.environ.get("AIKIDO_API_KEY")):
+        raise Skip("Aikido needs your API key: Settings > Aikido API key (create one in Aikido: Settings > Integrations > Local Scanner).")
+    if key != "aikido" and not has_ext(ctx["scan"], exts):
         raise Skip(f"{name}: no matching files ({', '.join(exts)}) in this project.")
     ensure_tool(job, key)
     exe = find_tool(key)
@@ -870,6 +877,40 @@ def parse_sarif(path, base, tool="CodeQL"):
             out.append(mk(tool, rid, pl.get("artifactLocation", {}).get("uri"), pl.get("region", {}).get("startLine"),
                           sev, res.get("message", {}).get("text"), cwes(props.get("tags"), rid), base,
                           link=rule.get("helpUri") or "", fix=hlp if tool == "Snyk" else ""))
+    return out
+
+
+def parse_aikido(path, base):
+    """Aikido results: SARIF (an export) or the local scanner's JSON (its layout is not documented, so look for issue-like objects)."""
+    data = json.loads(Path(path).read_text("utf-8", errors="replace"))
+    if isinstance(data, dict) and "runs" in data:
+        return parse_sarif(path, base, "Aikido")
+    pick = lambda d, *ks: next((d[k] for k in ks if d.get(k) not in (None, "")), "")
+    sevmap = {"critical": "Critical", "high": "High", "medium": "Medium", "moderate": "Medium", "low": "Low", "info": "Info"}
+    out = []
+
+    def walk(o):
+        if isinstance(o, dict):
+            f = pick(o, "file", "path", "file_path", "filename", "affected_file", "location_path")
+            if isinstance(f, dict):
+                f = pick(f, "path", "name")
+            if f and isinstance(f, str):
+                sev = pick(o, "severity", "severity_level", "level")
+                if isinstance(sev, (int, float)):
+                    sev = "critical" if sev >= 9 else "high" if sev >= 7 else "medium" if sev >= 4 else "low"
+                cw = set()
+                for c in re.findall(r"(\d{2,4})", str(pick(o, "cwe", "cwe_id", "cwes"))):
+                    cw.add(int(c))
+                out.append(mk("Aikido", str(pick(o, "rule", "rule_id", "ruleId", "type", "kind", "issue_type", "name")), f,
+                              pick(o, "line", "start_line", "startLine", "line_number", "row") or 0, sevmap.get(str(sev).lower(), "Medium"),
+                              str(pick(o, "title", "message", "description", "summary", "name")), cw, base, str(pick(o, "url", "link", "help_url"))))
+                return
+            for v in o.values():
+                walk(v)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v)
+    walk(data)
     return out
 
 
@@ -1095,12 +1136,12 @@ def snippet(base, rel, line, ctx):
     return {"s": a, "l": [x[:300] for x in ls[a - 1:z]]}
 
 
-TOOLS = ["Semgrep", "CodeQL", "SonarQube", "Snyk", "Bearer", "Aikido"] + [v[0] for v in EXTRA.values()]
+TOOLS = ["Semgrep", "CodeQL", "SonarQube", "Snyk", "Bearer", "Aikido"] + [v[0] for v in EXTRA.values() if v[0] != "Aikido"]
 E = html.escape
 PARSERS = {"Semgrep": parse_semgrep, "CodeQL": parse_sarif, "SonarQube": parse_sonar, "Snyk": lambda p, b: parse_sarif(p, b, "Snyk"),
            "Bearer": lambda p, b: parse_sarif(p, b, "Bearer"), "Aikido": lambda p, b: parse_sarif(p, b, "Aikido"),
            **{v[0]: (lambda p, b, n=v[0]: parse_sarif(p, b, n)) for k, v in EXTRA.items() if v[1].endswith(".sarif")},
-           "PHPStan": parse_phpstan, "PHPCS": parse_phpcs}
+           "PHPStan": parse_phpstan, "PHPCS": parse_phpcs, "Aikido": lambda p, b: parse_aikido(p, b)}
 
 
 def tool_files(prj):
@@ -1501,6 +1542,8 @@ def setup_info(mode=None):
     add("bearer", "Bearer CLI - optional extra scanner, runs locally (Java, JS/TS, Python, PHP, Ruby, Go)", find_tool("bearer"),
         [[brew, "tap", "bearer/tap"], [brew, "install", "bearer/tap/bearer"]] if brew else None,  # newer Homebrew needs the tap added first
          None if brew else "https://docs.bearer.com/guides/installation/", optional=True)
+    add("aikido", "Aikido Local Scanner - optional; uploads code to Aikido. Download the binary from your Aikido account (Settings > Integrations > Local Scanner), put it on PATH or set its path in Settings, then add your API key in Settings", find_tool("aikido"),
+        None, "https://app.aikido.dev/settings/integrations/localscan  (docs: https://help.aikido.dev/code-scanning/local-code-scanning/cli-options-for-local-scanner)", optional=True)
     add("snyk", "Snyk CLI - optional; Snyk Code uploads your code to Snyk's cloud. After installing run 'snyk auth' once", find_tool("snyk"),
         [brew, "install", "snyk-cli"] if brew else ([npm, "install", "-g", "snyk"] if npm else None), None, optional=True)
     py = [sys.executable, "-m", "pip", "install", "--user"]
@@ -1956,8 +1999,9 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/api/projects":
             return self.send([{**p, "snap": snapshot(i)} for i, p in PROJECTS.items()])
         if u.path == "/api/config":
-            c = {k: v for k, v in CFG.items() if k != "sonar_token"}
+            c = {k: v for k, v in CFG.items() if k not in ("sonar_token", "aikido_key")}
             c["sonar_token_set"] = bool(CFG["sonar_token"])
+            c["aikido_key_set"] = bool(CFG["aikido_key"])
             c["found"] = {k: find_tool(k) for k in ("semgrep", "codeql", "sonar", "jadx", "snyk", "bearer", *EXTRA)}
             c["build"] = version_line()
             c["sonar_status"] = sonar_status()
@@ -2025,7 +2069,7 @@ class H(BaseHTTPRequestHandler):
                 return self.send({"path": pick_folder()})
             if u.path == "/api/config":
                 for k in DEFAULT_CFG:
-                    if k in b and (k != "sonar_token" or b[k]):
+                    if k in b and (k not in ("sonar_token", "aikido_key") or b[k]):
                         CFG[k] = str(b[k]).strip()
                 jsave(CFG_FILE, CFG)
                 return self.send({"ok": True})
@@ -2329,7 +2373,7 @@ label{display:block;margin:12px 0 5px;color:var(--muted);font-size:12px;font-wei
 <label>Semgrep path (blank = auto)</label><input type=text id=sSem><label>CodeQL path</label><input type=text id=sCq>
 <label>sonar-scanner path</label><input type=text id=sSc><label>jadx path (APK/JAR/WAR decompile)</label><input type=text id=sJx>
 <label>Semgrep rule packs (comma separated)</label><input type=text id=sCfg>
-<label>SonarQube URL</label><input type=text id=sUrl><label>SonarQube token <span id=tokSet class=muted></span></label><input type=password id=sTok placeholder="paste to change">
+<label>SonarQube URL</label><input type=text id=sUrl><label>SonarQube token <span id=tokSet class=muted></span></label><input type=password id=sTok placeholder="paste to change"><label>Aikido API key <span id=aikSet class=muted></span></label><input type=password id=sAik placeholder="paste to change (stored only on this computer; sent to Aikido, never logged)"><label>Aikido scanner path (optional)</label><input type=text id=sAikP placeholder="aikido-local-scanner">
 <label>Update source - URL of version.json, or a folder that contains it (see scripts/make-release.sh)</label><input type=text id=sUpd placeholder="https://example.com/scanhub/version.json">
 <label style="display:flex;gap:8px;align-items:center;color:var(--text)"><input type=checkbox id=sUpdAuto> Check for updates automatically</label>
 <div class=row style="margin-top:6px"><button type=button class=g onclick="checkUpdNow(true)">Check now</button><span id=sUpdMsg class=muted></span></div>
@@ -2341,8 +2385,8 @@ const $=s=>document.querySelector(s);
 const h=(t,a,...c)=>{const e=document.createElement(t);for(const k in a||{})k.startsWith('on')?e[k]=a[k]:e.setAttribute(k,a[k]);c.flat().forEach(x=>e.append(x));return e};
 async function api(p,b){const r=await fetch(p,b===undefined?{}:{method:'POST',headers:{'X-ScanHub':'1','Content-Type':'application/json'},body:JSON.stringify(b)});const d=await r.json();if(d.error){alert(d.error);throw d.error}return d}
 let P=[],cur=null,es=null,n=0,follow=true,pending=null;
-const XT=['bandit','gosec','brakeman','spotbugs','psalm','phpstan','phpcs'],ALLT=['semgrep','codeql','sonarqube','snyk','bearer',...XT],INSK={sonarqube:'sonar'};
-const REL={bandit:['python'],gosec:['go'],brakeman:['ruby'],spotbugs:['java-kotlin'],psalm:['php'],phpstan:['php'],phpcs:['php']};
+const XT=['aikido','bandit','gosec','brakeman','spotbugs','psalm','phpstan','phpcs'],ALLT=['semgrep','codeql','sonarqube','snyk','bearer',...XT],INSK={sonarqube:'sonar'};
+const REL={aikido:[],bandit:['python'],gosec:['go'],brakeman:['ruby'],spotbugs:['java-kotlin'],psalm:['php'],phpstan:['php'],phpcs:['php']};
 const STEPS=['prepare',...ALLT,'report'];
 
 async function load(keep){P=await api('/api/projects');renderList();if(cur&&!P.find(p=>p.snap.id==cur))cur=null;if(!keep)show(cur||(P[0]&&P[0].snap.id))}
@@ -2516,6 +2560,7 @@ function cmdPanel(id){
       box.append(h('div',{class:'row',style:'margin-top:8px'},h('b',{},k),h('button',{class:'g',onclick:()=>{ta.value=c.defaults[k]}},'Reset to default')),ta)})});
   return d}
 async function run(id,ro){const all=ALLT;const steps=all.filter(k=>$('#c_'+k).checked);
+  if(steps.includes('aikido')&&!ro&&!confirm('The Aikido local scanner uploads your source code to Aikido\'s cloud for analysis.\nDo not use it on client code you are not allowed to upload.\n\nRun Aikido anyway?'))return;
   if(steps.includes('snyk')&&!ro&&!confirm('Snyk Code uploads your source code to Snyk\'s cloud servers for analysis.\nDo not use it on client code you are not allowed to upload.\n\nRun Snyk anyway?'))return;
   const cmds={};all.forEach(k=>{const t=$('#t_'+k);if(t)cmds[k]=t.value});await api('/api/run',{id,steps,report_only:ro,cmds,snyk_ack:true})}
 function dropFiles(dt){const it=[...(dt.items||[])],keep=[],dirs=[];[...dt.files].forEach((f,i)=>{const en=it[i]&&it[i].webkitGetAsEntry&&it[i].webkitGetAsEntry();if(en&&en.isDirectory)dirs.push(f.name);else keep.push(f)});
@@ -2533,8 +2578,8 @@ function setPending(fs){pending=fs.length?fs:null;nd.textContent=pending?'Select
 async function createProject(){const d=await api('/api/project',{name:$('#nName').value,dest:$('#nDest').value,source:$('#nPath').value});dNew.close();
   await load(1);cur=d.id;if(pending)await upAll(d.id,pending,null);await load(1);show(d.id)}
 
-async function openSettings(){const c=await chips();sSem.value=c.semgrep;sCq.value=c.codeql;sSc.value=c.sonar_scanner;sJx.value=c.jadx;sCfg.value=c.semgrep_configs;sUrl.value=c.sonar_url;sTok.value='';tokSet.textContent=c.sonar_token_set?'(saved)':'(not set)';sBuild.textContent=c.build;sUpd.value=c.update_url||'';sUpdAuto.checked=c.update_auto!=='0';$('#sUpdMsg').textContent='';dSet.showModal()}
-async function saveSettings(){await api('/api/config',{semgrep:sSem.value,codeql:sCq.value,sonar_scanner:sSc.value,jadx:sJx.value,semgrep_configs:sCfg.value,sonar_url:sUrl.value,sonar_token:sTok.value,update_url:sUpd.value,update_auto:sUpdAuto.checked?'1':'0'});updPoll();dSet.close();chips()}
+async function openSettings(){const c=await chips();sSem.value=c.semgrep;sCq.value=c.codeql;sSc.value=c.sonar_scanner;sJx.value=c.jadx;sCfg.value=c.semgrep_configs;sUrl.value=c.sonar_url;sTok.value='';tokSet.textContent=c.sonar_token_set?'(saved)':'(not set)';sAik.value='';aikSet.textContent=c.aikido_key_set?'(saved)':'(not set)';sAikP.value=c.aikido||'';sBuild.textContent=c.build;sUpd.value=c.update_url||'';sUpdAuto.checked=c.update_auto!=='0';$('#sUpdMsg').textContent='';dSet.showModal()}
+async function saveSettings(){await api('/api/config',{semgrep:sSem.value,codeql:sCq.value,sonar_scanner:sSc.value,jadx:sJx.value,semgrep_configs:sCfg.value,sonar_url:sUrl.value,sonar_token:sTok.value,aikido_key:sAik.value,aikido:sAikP.value,update_url:sUpd.value,update_auto:sUpdAuto.checked?'1':'0'});updPoll();dSet.close();chips()}
 chips().then(c=>{if(!c.setup_done)openSetup()});load();setInterval(()=>load(1),5000);setInterval(chips,15000);setTimeout(updPoll,12000);setInterval(updPoll,60000);
 </script></body></html>"""
 

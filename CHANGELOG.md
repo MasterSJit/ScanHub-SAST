@@ -14,6 +14,16 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.13.0] - 2026-12-06
+Aikido is now in the Setup widget and in the Scan row, not only an import.
+### Added
+- Aikido Local Scanner as a scanner: tick it in the Scan row; it runs `aikido-local-scanner ephemeral-scan` and its result goes into the combined report. A confirmation warns that it uploads code to Aikido.
+- Setup widget step for Aikido (the binary must be downloaded from your Aikido account, so it shows the link instead of an install button).
+- Settings: Aikido API key (stored only on this computer, passed to the scanner through the AIKIDO_API_KEY environment variable so it never appears in the log) and an optional scanner path.
+- The Aikido result reader accepts SARIF or the local scanner's JSON (its layout is not documented, so it is read by looking for issue-like entries).
+### Deploy notes
+Download the Aikido local scanner and add the API key in Settings before using it. The JSON reader is written from the docs without a real Aikido result to test against; tell me if findings come out wrong.
+
 ## [0.12.3] - 2026-12-06
 The report's finding rows fit the width of any device.
 ### Changed
