@@ -14,6 +14,13 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.12.3] - 2026-12-06
+The report's finding rows fit the width of any device.
+### Changed
+- Report: on wide screens the trimmed message fills the rest of the row and is cut at the edge; on narrow screens (phones) the tags wrap and the message gets its own full-width line. Opened rows show the whole message.
+### Deploy notes
+None
+
 ## [0.12.2] - 2026-12-06
 Report rows show the message on one trimmed line; the full text shows when a row is opened.
 ### Changed
