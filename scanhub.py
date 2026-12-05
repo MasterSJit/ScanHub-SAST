@@ -2712,137 +2712,6 @@ def ensure_requirements():
         print(f"  Could not check requirements.txt ({e}); continuing.")
 
 
-# ───────────────────────── terminal keys ─────────────────────────
-CONSOLE = {"old": None, "confirm": ("", 0)}
-CONSOLE_HELP = """  Keys in this terminal (no Enter needed):
-    s  stop running scans (graceful)        k  KILL running scans forcefully
-    l  list projects and scan status        o  open ScanHub in the browser
-    r  restart ScanHub                      u  check for an update now
-    p  show the address and port            v  show the version
-    c  clear the screen                     q  quit ScanHub
-    ?  this help                            Ctrl+C  quit"""
-
-
-def _running_jobs():
-    return [(pid, j) for pid, j in list(JOBS.items()) if j.running]
-
-
-def _console_restore():
-    if CONSOLE["old"] is not None:
-        try:
-            import termios
-            termios.tcsetattr(sys.stdin.fileno(), termios.TCSADRAIN, CONSOLE["old"])
-        except Exception:
-            pass
-        CONSOLE["old"] = None
-
-
-def _confirm_twice(key, what):
-    """Risky keys need a second press within 4 seconds."""
-    k, t = CONSOLE["confirm"]
-    if k == key and time.time() - t < 4:
-        CONSOLE["confirm"] = ("", 0)
-        return True
-    CONSOLE["confirm"] = (key, time.time())
-    print(f"  {what} - press {key} again within 4 seconds to confirm.")
-    return False
-
-
-def console_key(ch):
-    ch = ch.lower() if ch not in ("?",) else ch
-    run = _running_jobs()
-    if ch in ("?", "h"):
-        print(CONSOLE_HELP)
-    elif ch == "s":
-        if not run:
-            print("  No scan is running.")
-        for pid, j in run:
-            j.cancel = True
-            if j.proc:
-                kill_tree(j.proc)
-            j.log("Cancel requested from the terminal ...", "warn")
-            print(f"  Stop requested: {PROJECTS.get(pid, {}).get('name', pid)}")
-    elif ch == "k":
-        if not run:
-            print("  No scan is running.")
-        for pid, j in run:
-            j.cancel = True
-            if j.proc:
-                kill_tree(j.proc, force=True)
-            j.log("KILLED from the terminal: the running tool was stopped forcefully.", "err")
-            print(f"  KILLED: {PROJECTS.get(pid, {}).get('name', pid)}")
-    elif ch == "l":
-        if not PROJECTS:
-            print("  No projects yet.")
-        for pid, p in PROJECTS.items():
-            j = JOBS.get(pid)
-            st = f"RUNNING ({j.cur or 'starting'})" if j and j.running else (p.get("last", {}).get("time") and "last run " + p["last"]["time"]) or "not run yet"
-            print(f"  {p['name']:<28} {st}")
-    elif ch == "o":
-        webbrowser.open(f"http://127.0.0.1:{CUR_PORT[0]}")
-        print("  Opened the browser.")
-    elif ch == "p":
-        print(f"  http://127.0.0.1:{CUR_PORT[0]}   (local only)")
-    elif ch == "v":
-        print("  " + version_line())
-    elif ch == "u":
-        r = check_update()
-        print("  " + (f"Update available: v{r.get('latest')} (open ScanHub and press Update)" if r.get("found") else (r.get("error") or "You are up to date.")))
-    elif ch == "c":
-        print("\033[2J\033[H" + version_line() + f" running at http://127.0.0.1:{CUR_PORT[0]}   (press ? for keys)")
-    elif ch == "r":
-        if run and not _confirm_twice("r", f"{len(run)} scan(s) are running and will be stopped"):
-            return
-        print("  Restarting ScanHub ...")
-        _console_restore()
-        restart_self()
-    elif ch == "q":
-        if run and not _confirm_twice("q", f"{len(run)} scan(s) are running and will be stopped"):
-            return
-        print("  Bye.")
-        for pid, j in run:
-            if j.proc:
-                kill_tree(j.proc, force=True)
-        _console_restore()
-        os._exit(0)
-
-
-def console_keys():
-    """Read single key presses from the terminal ScanHub was started in (Mac / Linux / Windows)."""
-    try:
-        if not sys.stdin or not sys.stdin.isatty():
-            return
-        if IS_WIN:
-            import msvcrt
-            while True:
-                ch = msvcrt.getwch()
-                if ch in ("\x00", "\xe0"):
-                    msvcrt.getwch()
-                    continue
-                console_key(ch)
-        import termios, tty, select
-        fd = sys.stdin.fileno()
-        CONSOLE["old"] = termios.tcgetattr(fd)
-        tty.setcbreak(fd)  # keys arrive at once; output and Ctrl+C keep working
-        import atexit
-        atexit.register(_console_restore)
-        while True:
-            if select.select([fd], [], [], 0.5)[0]:
-                b = os.read(fd, 1)
-                if not b:
-                    return
-                if b == b"\x1b":  # swallow arrow / function key sequences
-                    while select.select([fd], [], [], 0.02)[0]:
-                        os.read(fd, 1)
-                    continue
-                try:
-                    console_key(b.decode("utf-8", "ignore"))
-                except Exception as e:
-                    print(f"  key failed: {e}")
-    except Exception:
-        _console_restore()
-
-
 def main():
     if any(a in ("--version", "-v", "version") for a in sys.argv[1:]):
         print(version_line())
@@ -2862,17 +2731,12 @@ def main():
     threading.Thread(target=update_loop, daemon=True).start()
     url = f"http://127.0.0.1:{port}"
     print(f"{version_line()} running at {url}  (Ctrl+C to stop)")
-    if sys.stdin and sys.stdin.isatty() and not os.environ.get("SCANHUB_NO_KEYS"):
-        print("  Keys here: s stop - k kill - l list - r restart - o open browser - u update - q quit - ? help   (no Enter needed)")
-        threading.Thread(target=console_keys, daemon=True).start()
     if not os.environ.get("SCANHUB_NO_BROWSER"):
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
-    finally:
-        _console_restore()
 
 
 if __name__ == "__main__":
