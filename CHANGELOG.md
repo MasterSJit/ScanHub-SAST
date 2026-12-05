@@ -14,6 +14,15 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.10.3] - 2026-12-05
+CSV and PDF/print exports now carry the full details of every finding.
+### Fixed
+- Print / PDF: every finding is printed expanded with the vulnerable line, the code lines around it and the How to fix steps (before, collapsed rows printed only a title).
+- CSV: added CWE, all tool messages, the vulnerable code line and How to fix columns; opens correctly in Excel (UTF-8).
+- Expanded rows on screen now show the line number, CWE and the exact vulnerable line on top, plus the fix steps below.
+### Deploy notes
+None
+
 ## [0.10.2] - 2026-12-05
 The report shows each finding's full message and keeps its top bars fixed while you scroll.
 ### Changed
