@@ -14,6 +14,16 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.7.1] - 2026-12-05
+Folders can now be added (a dropped folder used to become an empty file and fail).
+### Added
+- "Pick folder..." button (Sources box and New project): opens the system folder chooser and adds the real path.
+### Fixed
+- Dropping a folder on the page no longer uploads an empty file; ScanHub explains that browsers hide a folder's path and points to Pick folder / typing the path. Empty uploads are refused, and a scan of an empty extension-less file explains the cause instead of "Unsupported file type".
+- Run scan automatically removes an empty dropped-folder file from the sources and tells you to pick the real folder.
+### Deploy notes
+None. Windows (PowerShell) and Linux (zenity) pickers are untested.
+
 ## [0.7.0] - 2026-12-04
 Interactive report with code snippets and fixes, an Export dialog, and Bearer / Aikido support.
 ### Added

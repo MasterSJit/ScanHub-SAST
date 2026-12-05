@@ -351,6 +351,23 @@ def prepare(job, prj, work):
     return ctx
 
 
+def pick_folder():
+    """Native folder chooser on the machine running ScanHub (a browser never reveals a dropped folder's path). '' = cancelled / unavailable."""
+    try:
+        if OSNAME == "mac":
+            cmd = ["osascript", "-e", 'POSIX path of (choose folder with prompt "Choose the project folder to scan")']
+        elif OSNAME == "windows":
+            cmd = ["powershell", "-NoProfile", "-Command", "Add-Type -AssemblyName System.Windows.Forms;$d=New-Object System.Windows.Forms.FolderBrowserDialog;"
+                   "if($d.ShowDialog() -eq 'OK'){$d.SelectedPath}"]
+        elif shutil.which("zenity"):
+            cmd = ["zenity", "--file-selection", "--directory"]
+        else:
+            return ""
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=300).stdout.strip().rstrip("/") if cmd else ""
+    except Exception:
+        return ""
+
+
 def prepare_one(job, src, ext, scan, work, stem, ctx, bins):
     if src.is_dir():
         job.log(f"Copying folder {src.name} ...")
@@ -358,6 +375,9 @@ def prepare_one(job, src, ext, scan, work, stem, ctx, bins):
         bins.append(str(scan))
         return
     suf = src.suffix.lower()
+    if src.stat().st_size == 0 and not suf:
+        raise Fail(f"{src.name} is an empty file. This usually means a folder was dropped into the browser (browsers upload folders as empty files). "
+                   "Remove it and use 'Pick folder...' or type the folder path in the Sources box.")
     if suf not in ARCH:
         raise Fail(f"Unsupported file type '{suf}' ({src.name}). Use WAR, JAR, EAR, APK, ZIP or a folder.")
     ext.mkdir(parents=True)
@@ -1767,6 +1787,8 @@ class H(BaseHTTPRequestHandler):
             if u.path == "/api/upload":
                 return self.upload(q)
             b = self.body_json()
+            if u.path == "/api/pick":
+                return self.send({"path": pick_folder()})
             if u.path == "/api/config":
                 for k in DEFAULT_CFG:
                     if k in b and (k != "sonar_token" or b[k]):
@@ -1846,6 +1868,14 @@ class H(BaseHTTPRequestHandler):
                 if job.running:
                     return self.err("Already running", 409)
                 srcs = get_sources(prj)
+                bad = [x for x in srcs if Path(x).is_file() and Path(x).stat().st_size == 0 and not Path(x).suffix]
+                if bad:  # a folder that was dropped into the browser arrives as an empty file; it can never be scanned
+                    set_sources(prj, [x for x in srcs if x not in bad])
+                    save_projects()
+                    srcs = get_sources(prj)
+                    if not b.get("report_only"):
+                        return self.err("Removed " + ", ".join(Path(x).name for x in bad) + " from the sources: it is an empty file (a dropped folder). "
+                                        "Press 'Pick folder...' and choose the real folder, then run again.")
                 if not b.get("report_only") and (not srcs or not all(Path(s).exists() for s in srcs)):
                     return self.err("Add at least one source file or folder first (all listed paths must exist)")
                 if isinstance(b.get("cmds"), dict):
@@ -1886,6 +1916,8 @@ class H(BaseHTTPRequestHandler):
         prj = PROJECTS[pid]
         if get_job(pid).running:
             return self.err("Scan is running", 409)
+        if int(self.headers.get("Content-Length") or 0) == 0:
+            return self.err("That item is empty (0 bytes). If it was a folder, use 'Pick folder...' or type its path instead.")
         fn = safe(os.path.basename(q.get("name", "upload.bin")))
         d = Path(prj["dest"]) / f"{safe(prj['name'])}_input"
         d.mkdir(parents=True, exist_ok=True)
@@ -2014,7 +2046,7 @@ label{display:block;margin:12px 0 5px;color:var(--muted);font-size:12px;font-wei
 <label>Destination folder for reports (blank = ~/ScanHub/name)</label><input type=text id=nDest>
 <label>Sources: drop one or more WAR / JAR / EAR / APK / ZIP files, or type file/folder paths</label>
 <div id=nDrop class=muted>Drop file here or click</div>
-<input type=file id=nFile hidden multiple><textarea id=nPath rows=2 placeholder="or paths, one per line: /path/to/app.war" style="margin-top:8px"></textarea>
+<input type=file id=nFile hidden multiple><button type=button class=g style="margin-top:8px" onclick="pickFolder().then(f=>{if(f){nPath.value=(nPath.value.trim()?nPath.value.trim()+'\n':'')+f;if(!nName.value)nName.value=f.split(/[\\/]/).filter(Boolean).pop()}})">Pick folder...</button><textarea id=nPath rows=2 placeholder="or paths, one per line: /path/to/app.war" style="margin-top:8px"></textarea>
 <div class=row style="margin-top:14px;justify-content:flex-end"><button class=g onclick="dNew.close()">Cancel</button><button onclick="createProject()">Create</button></div></form></dialog>
 
 <dialog id=dExp style="width:min(640px,95vw)"><form method=dialog onsubmit="return false"><b>Export report</b>
@@ -2117,14 +2149,14 @@ function show(id){
   const fi=h('input',{type:'file',hidden:'',multiple:''});
   drop.onclick=()=>fi.click();fi.onchange=()=>fi.files.length&&upAll(p.snap.id,[...fi.files],drop);
   drop.ondragover=e=>{e.preventDefault();drop.classList.add('over')};drop.ondragleave=()=>drop.classList.remove('over');
-  drop.ondrop=e=>{e.preventDefault();drop.classList.remove('over');e.dataTransfer.files.length&&upAll(p.snap.id,[...e.dataTransfer.files],drop)};
+  drop.ondrop=e=>{e.preventDefault();drop.classList.remove('over');const fs=dropFiles(e.dataTransfer);fs.length&&upAll(p.snap.id,fs,drop)};
   const sp=h('textarea',{rows:Math.max(2,Math.min(6,(p.sources||[]).length+1)),spellcheck:'false',placeholder:'Sources, one file or folder path per line'});sp.value=(p.sources||(p.source?[p.source]:[])).join('\n');
   const cb=(k,on=true)=>{const a={type:'checkbox',id:'c_'+k};if(on)a.checked='';return h('label',{style:'margin:0;color:inherit',title:k=='snyk'?'Snyk Code uploads the source code to Snyk\'s cloud':''},h('input',a),' '+k+(k=='snyk'?' (cloud)':''))};
   m.replaceChildren(
   h('section',{class:'card'},
     h('div',{class:'row'},h('div',{class:'title'},p.name),h('span',{class:'sp',style:'flex:1'}),h('button',{class:'g',onclick:async()=>{if(confirm('Remove this project from the list? (files stay on disk)')){await api('/api/delete',{id});cur=null;load()}}},'Remove')),
     h('div',{class:'muted'},'Reports folder: '+p.dest),h('h3',{},'Sources'),drop,
-    h('div',{class:'row'},sp,h('button',{class:'g',onclick:async()=>{await api('/api/source',{id,source:sp.value});await load(1);show(id)}},'Set sources'))),
+    h('div',{class:'row'},sp,h('button',{class:'g',onclick:async()=>{await api('/api/source',{id,source:sp.value});await load(1);show(id)}},'Set sources'),h('button',{class:'g',onclick:async()=>{const f=await pickFolder();if(f){sp.value=(sp.value.trim()?sp.value.trim()+'\n':'')+f;await api('/api/source',{id,source:sp.value});await load(1);show(id)}}},'Pick folder...'))),
   h('section',{class:'card'},h('h3',{},'Scan'),
     h('div',{class:'row'},cb('semgrep'),cb('codeql'),cb('sonarqube'),cb('snyk',false),cb('bearer',false),h('button',{id:'run',onclick:()=>run(id,false)},'▶ Run scan'),h('button',{id:'rep',class:'g',onclick:()=>openExport(id)},'Export report…'),h('button',{id:'stop',class:'r',onclick:()=>api('/api/cancel',{id})},'Stop')),
     cmdPanel(id)),
@@ -2190,6 +2222,9 @@ function cmdPanel(id){
 async function run(id,ro){const all=['semgrep','codeql','sonarqube','snyk','bearer'];const steps=all.filter(k=>$('#c_'+k).checked);
   if(steps.includes('snyk')&&!ro&&!confirm('Snyk Code uploads your source code to Snyk\'s cloud servers for analysis.\nDo not use it on client code you are not allowed to upload.\n\nRun Snyk anyway?'))return;
   const cmds={};all.forEach(k=>{const t=$('#t_'+k);if(t)cmds[k]=t.value});await api('/api/run',{id,steps,report_only:ro,cmds,snyk_ack:true})}
+function dropFiles(dt){const it=[...(dt.items||[])],keep=[],dirs=[];[...dt.files].forEach((f,i)=>{const en=it[i]&&it[i].webkitGetAsEntry&&it[i].webkitGetAsEntry();if(en&&en.isDirectory)dirs.push(f.name);else keep.push(f)});
+  if(dirs.length)alert('A browser cannot give ScanHub the path of a dropped folder ('+dirs.join(', ')+').\n\nPress "Pick folder..." or type the folder path in the Sources box.');return keep}
+async function pickFolder(){const d=await api('/api/pick',{});return d.path||''}
 async function upAll(id,files,box){for(const f of files)await up(id,f,box)}
 function up(id,file,box){return new Promise(res=>{const x=new XMLHttpRequest();x.open('POST','/api/upload?id='+id+'&name='+encodeURIComponent(file.name));x.setRequestHeader('X-ScanHub','1');
   x.upload.onprogress=e=>box&&(box.textContent='Uploading '+file.name+' '+Math.round(e.loaded*100/e.total)+'%');
@@ -2197,7 +2232,7 @@ function up(id,file,box){return new Promise(res=>{const x=new XMLHttpRequest();x
 
 function openNew(){$('#nName').value='';$('#nDest').value='';$('#nPath').value='';pending=null;$('#nDrop').textContent='Drop files here or click';dNew.showModal()}
 const nd=$('#nDrop');nd.onclick=()=>$('#nFile').click();$('#nFile').onchange=e=>setPending([...e.target.files]);
-nd.ondragover=e=>e.preventDefault();nd.ondrop=e=>{e.preventDefault();setPending([...e.dataTransfer.files])};
+nd.ondragover=e=>e.preventDefault();nd.ondrop=e=>{e.preventDefault();setPending(dropFiles(e.dataTransfer))};
 function setPending(fs){pending=fs.length?fs:null;nd.textContent=pending?'Selected: '+fs.map(f=>f.name).join(', '):'Drop files here or click';if(pending&&!$('#nName').value)$('#nName').value=fs[0].name.replace(/\.[^.]+$/,'')}
 async function createProject(){const d=await api('/api/project',{name:$('#nName').value,dest:$('#nDest').value,source:$('#nPath').value});dNew.close();
   await load(1);cur=d.id;if(pending)await upAll(d.id,pending,null);await load(1);show(d.id)}

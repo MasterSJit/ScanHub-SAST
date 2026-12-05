@@ -56,3 +56,16 @@ class ReportTests(unittest.TestCase):
     def test_keyword_fallback(self):
         f = sh.mk("SonarQube", "java:S3649", "A.java", 1, "High", "SQL injection risk", set(), "")
         self.assertEqual(sh.infer_cwe(f), 89)
+
+
+class GoFolderTests(unittest.TestCase):
+    def test_go_folder_detected_and_empty_file_explained(self):
+        d = Path(tempfile.mkdtemp())
+        (d / "go.mod").write_text("module x\n", "utf-8")
+        (d / "main.go").write_text("package main\n", "utf-8")
+        self.assertIn("Go", sh.detect_profile([str(d)])["label"])
+        e = d / "Empty"
+        e.write_text("")
+        with self.assertRaises(sh.Fail) as c:
+            sh.prepare_one(J(), e, d / "ext", d / "scan", d, "e", {"libs": []}, [])
+        self.assertIn("folder", str(c.exception))
