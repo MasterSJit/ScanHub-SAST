@@ -14,6 +14,20 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.18.2] - 2026-12-07
+The report's How-to-fix popup is no longer hidden behind the header.
+### Fixed
+- The popup sat under the sticky header and filter bar, so its top was cut off; it now shows above everything and opens scrolled to the top.
+### Deploy notes
+None
+
+## [0.18.1] - 2026-12-07
+The sidebar and main panel always fill exactly the space above the log panel.
+### Fixed
+- Sidebar and main panel height now follows the log panel live (drag, minimize, maximize, window resize), so each scrolls fully inside its own area.
+### Deploy notes
+None
+
 ## [0.18.0] - 2026-12-06
 Scroll positions survive a refresh, and Aikido findings get proper severity, fix and CWE.
 ### Added

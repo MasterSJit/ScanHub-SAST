@@ -1261,7 +1261,7 @@ pre.code{background:var(--code);color:var(--codetx);border-radius:8px;padding:8p
 .ln{display:flex}.ln.hit{background:var(--hit)}.ln span:first-child{width:52px;flex:none;text-align:right;padding-right:12px;color:#64748b;user-select:none}.ln span:last-child{white-space:pre;padding-right:12px}
 table.it{width:100%;border-collapse:collapse;margin:6px 0}.it td,.it th{text-align:left;padding:5px 8px;border-bottom:1px solid var(--bd);vertical-align:top}.it th{color:var(--mu);font-weight:500}
 a{color:var(--ac)}.act{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px}
-.modal{position:fixed;inset:0;background:#0009;display:none;align-items:center;justify-content:center;padding:20px;z-index:9}.modal.show{display:flex}
+.modal{position:fixed;inset:0;background:#0009;display:none;align-items:center;justify-content:center;padding:20px;z-index:1000}.modal.show{display:flex}
 .dlg{background:var(--card);border-radius:14px;max-width:760px;width:100%;max-height:90vh;overflow:auto;padding:20px 24px;border:1px solid var(--bd)}
 .dlg h2{margin:0 0 4px}.dlg h4{margin:16px 0 4px}.dlg ol{margin:4px 0 4px 20px;padding:0}.dlg pre{white-space:pre-wrap;margin:4px 0}
 .good{border-left:3px solid #16a34a;padding-left:6px}.badc{border-left:3px solid #dc2626;padding-left:6px}
@@ -1335,7 +1335,7 @@ function kbHtml(c){const k=D.kb[c.kb];let h=`<h2>How to fix</h2><div><span class
  const tf=c.items.filter(x=>x.fix);if(tf.length)h+='<h4>Suggested by the tool</h4>'+tf.map(x=>`<div class=mu>${esc(x.tool)}</div><pre class=code>${esc(x.fix)}</pre>`).join('');
  const ln=c.items.filter(x=>x.link);if(ln.length)h+='<h4>Rule pages</h4>'+ln.map(x=>`<div><a target=_blank rel=noopener href="${esc(x.link)}">${esc(x.tool)}: ${esc(x.rule)}</a></div>`).join('');
  return h+'<div class=act><button onclick="$(\'#md\').classList.remove(\'show\')" class=p>Close</button></div>'}
-function fix(id){$('#mdc').innerHTML=kbHtml(CL[id]);$('#md').classList.add('show')}
+function fix(id){$('#mdc').innerHTML=kbHtml(CL[id]);$('#md').classList.add('show');$('#mdc').scrollTop=0}
 function cp(id){const c=CL[id];navigator.clipboard.writeText(`${c.sev} ${c.file}:${c.line}\n`+c.items.map(x=>`[${x.tool}] ${x.rule}: ${x.msg}`).join('\n'))}
 $('#md').onclick=e=>{if(e.target.id==='md')e.target.classList.remove('show')};
 function dl(n,t,m){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([t],{type:m}));a.download=n;a.click()}
@@ -2335,7 +2335,7 @@ main>.card:last-child{flex:1;min-height:340px}
 .rsz{position:absolute;left:0;right:0;top:-6px;height:10px;cursor:ns-resize;z-index:2}.rsz:hover,.rsz.drag{background:linear-gradient(transparent,var(--a1) 45%,transparent)}
 body.docked .wrap{min-height:0}
 body{padding-bottom:var(--dock,0px)}
-@media (min-width:821px){html,body{height:100%}body{overflow:hidden;padding-bottom:0}.wrap{height:calc(100vh - var(--hh,53px) - var(--dock,0px));min-height:0}
+@media (min-width:821px){html,body{height:100%}body{overflow:hidden;padding-bottom:0}.wrap{height:max(120px,calc(100vh - var(--hh,53px) - var(--dock,0px)));min-height:0}
  aside{position:static;top:auto;height:100%;overflow-y:auto;overscroll-behavior:contain}main{max-width:none;height:100%;overflow-y:auto;overscroll-behavior:contain}main>*{flex-shrink:0;max-width:1200px;width:100%}}
 .tbar{display:flex;align-items:center;gap:8px;padding:7px 10px;background:#0002;border-bottom:1px solid var(--line);flex-wrap:wrap;font-size:12px;color:var(--logt)}
 .dots{display:flex;gap:6px}.dots i{width:12px;height:12px;border-radius:50%;cursor:pointer;display:block}.dots .r{background:#ff5f57}.dots .y{background:#febc2e}.dots .g{background:#28c840}.dots i:hover{filter:brightness(1.25)}
@@ -2538,11 +2538,11 @@ function ltabs(){const t=$('#ttabs');if(!t)return;t.replaceChildren(...['all',..
 function sfol(){const c=$('#fol'),j=$('#jump');if(c)c.checked=follow;if(j)j.style.display=follow?'none':'block'}
 function lredraw(){const L=$('#log');if(!L)return;const keep=L.scrollTop;L.replaceChildren(...LOG.filter(lmatch).slice(-4000).map(lineEl));L.scrollTop=follow?L.scrollHeight:keep;lstat()}
 function lstat(){const e=$('#tstat');if(!e)return;const er=LOG.filter(r=>r[0]==='err'||kcls(r[0],r[1])===' k-err').length,w=LOG.filter(r=>r[0]==='warn'||kcls(r[0],r[1])===' k-warn').length;e.textContent=LOG.length+' lines  |  '+er+' errors  |  '+w+' warnings'+(LF!=='all'?'  |  showing: '+LF:'')}
-function pad(){const T=$('#term'),R=document.documentElement.style;R.setProperty('--dock',(T&&!T.classList.contains('hid')&&!T.classList.contains('max'))?(T.offsetHeight+8)+'px':'0px');const H=document.querySelector('header');if(H)R.setProperty('--hh',H.offsetHeight+'px')}
+function pad(){const T=$('#term'),R=document.documentElement.style;R.setProperty('--dock',(T&&!T.classList.contains('hid'))?(T.offsetHeight+8)+'px':'0px');const H=document.querySelector('header');if(H)R.setProperty('--hh',H.offsetHeight+'px')}
 try{new ResizeObserver(()=>pad()).observe(document.querySelector('header'))}catch(e){}
 addEventListener('load',pad);
 function tstate(c){const T=$('#term');if(!T)return;if(c==='min')T.classList.remove('max');if(c==='max')T.classList.remove('min');T.classList.toggle(c);try{localStorage.setItem('sh-term',['min','max','hid'].find(x=>T.classList.contains(x))||'')}catch(e){}$('#showlog').style.display=T.classList.contains('hid')?'block':'none';pad()}
-function ensureTerm(){if(!$('#term'))document.body.append(termBox());pad()}
+let TRO=null;function ensureTerm(){if(!$('#term'))document.body.append(termBox());pad();try{if(!TRO){TRO=new ResizeObserver(()=>pad());TRO.observe($('#term'))}}catch(e){}}addEventListener('resize',()=>pad());
 window.addEventListener('resize',pad);
 function termBox(){
   if(!$('#showlog'))document.body.append(h('button',{id:'showlog',onclick:()=>{$('#term').classList.remove('hid');$('#showlog').style.display='none'}},'▣ Show log'));
@@ -2646,7 +2646,7 @@ function toggleTheme(){const r=document.documentElement;const n=r.dataset.theme=
 let lastTa=null;
 function ins(t){const ta=lastTa||$('#t_semgrep');if(!ta)return;const a=ta.selectionStart,b=ta.selectionEnd;ta.value=ta.value.slice(0,a)+t+ta.value.slice(b);ta.focus();ta.selectionStart=ta.selectionEnd=a+t.length}
 function cmdPanel(id){
-  const d=h('details',{open:''},h('summary',{style:'cursor:pointer;margin-bottom:6px'},'Commands (edit the options, then press Run)'),h('div',{id:'det',class:'muted',style:'margin-bottom:6px'}));
+  const d=h('details',{},h('summary',{style:'cursor:pointer;margin-bottom:6px'},'Commands (edit the options, then press Run)'),h('div',{id:'det',class:'muted',style:'margin-bottom:6px'}));
   const chips=h('div',{class:'row'},h('span',{class:'muted'},'Drag or click a placeholder into a command:'));const box=h('div',{});
   d.append(chips,box,h('div',{class:'muted',style:'font-size:12px;margin-top:6px'},'{scan}=source folder, {out}=report file, {work}=work folder, {db}=CodeQL database, {lang}/{suite}=auto-detected CodeQL language/queries, {key}=Sonar project key, {token}=Sonar token (hidden in logs). One command per line. Lines starting with # are ignored. You can replace any option or type your own flags.'));
   api('/api/cmds?id='+id).then(c=>{
