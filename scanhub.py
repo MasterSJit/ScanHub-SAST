@@ -763,7 +763,7 @@ EXTRA = {
     "psalm": ("Psalm", "psalm.sarif", "{psalm} --root={scan} --taint-analysis --report={out} --no-progress --no-cache", (0, 1, 2), (".php", ".phtml")),
     "phpstan": ("PHPStan", "phpstan.json", "{phpstan} analyse {scan} --error-format=json --no-progress --level=5 --memory-limit=1G", (0, 1), (".php", ".phtml")),
     "aikido": ("Aikido", "aikido.json", "{aikido} ephemeral-scan {scan} --result-output {out} --no-snippets --disable-telemetry", (0, 1), ()),  # uploads code to Aikido; the result may be JSON or SARIF
-    "devskim": ("DevSkim", "devskim.sarif", "{devskim} analyze -I {scan} -f sarif -O {out}", (0, 1), (".cs", ".vb", ".cshtml", ".razor", ".aspx", ".ascx", ".ashx", ".asmx", ".master")),
+    "devskim": ("DevSkim", "devskim.sarif", "{devskim} analyze -I {scan} -f sarif -O {out} -x Error -g **/.git/**,**/bin/**,**/obj/**,**/node_modules/**,**/packages/**,**/dist/**,**/.vs/**,**/*.min.js", (0, 1), (".cs", ".vb", ".cshtml", ".razor", ".aspx", ".ascx", ".ashx", ".asmx", ".master")),
     "securityscan": ("SecurityCodeScan", "securityscan.sarif", "{securityscan} {proj} --export={out} --sdk-path={sdk}", (0, 1, 2, 3), (".cs", ".vb", ".cshtml")),
     "phpcs": ("PHPCS", "phpcs.json", "{phpcs} --report=json --report-file={out} --ignore=*/vendor/*,*/node_modules/* {scan}", (0, 1, 2), (".php", ".phtml")),
 }
