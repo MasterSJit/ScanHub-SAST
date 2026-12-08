@@ -14,6 +14,19 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.21.0] - 2026-12-08
+Folders: organise projects in a tree, with drag and drop and Copy / Cut / Paste buttons.
+### Added
+- Project folders shown as a collapsible tree in the sidebar (folders inside folders, project counts, open/closed state remembered).
+- Drag a project onto a folder to move it (hold Alt to copy); drag folders onto folders; drop on the list background to move to the top level.
+- Sidebar buttons: New folder, Copy, Cut, Paste (into the selected folder), Rename and Delete folder.
+- Copy makes an independent project: "name copy", own output folder, same sources and commands (results are not copied).
+- Deleting a folder moves its projects and sub-folders up one level; nothing is deleted from disk. Folders only group projects, no files move.
+### Deploy notes
+Folders are saved in `~/.scanhub/folders.json` and each project gets a `folder` field; older projects stay at the top level.
+### Deploy notes
+None
+
 ## [0.20.4] - 2026-12-08
 DevSkim now completes on big .NET projects.
 ### Fixed

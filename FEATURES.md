@@ -34,3 +34,5 @@
 - "Regenerate report" rebuilds it from saved results without scanning again.
 
 - .NET support: DevSkim and Security Code Scan scanners for C#, VB and ASP.NET (.aspx, .cshtml, .razor), installed from Setup.
+
+- Project folders: tree view in the sidebar, drag and drop, Copy / Cut / Paste, rename and delete folders.

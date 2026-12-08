@@ -133,6 +133,42 @@ class RegenerateTests(unittest.TestCase):
         self.assertFalse((dest / "p_work").exists(), "work files should be cleaned after the run")
 
 
+class FolderTests(unittest.TestCase):
+    def setUp(self):
+        self.old = (list(sh.FOLDERS), dict(sh.PROJECTS))
+        sh.FOLDERS[:] = []
+        sh.PROJECTS.clear()
+        sh.PROJECTS.update({"a": {"name": "A", "dest": tempfile.mkdtemp(), "sources": ["/x/s.war"], "source": "/x/s.war", "folder": ""},
+                            "b": {"name": "B", "dest": tempfile.mkdtemp(), "sources": [], "source": "", "folder": "Clients/Acme"}})
+        sh.add_folder("Clients/Acme")
+
+    def tearDown(self):
+        sh.FOLDERS[:] = self.old[0]
+        sh.PROJECTS.clear()
+        sh.PROJECTS.update(self.old[1])
+
+    def test_tree_create_move_rename(self):
+        self.assertEqual(sorted(sh.FOLDERS), ["Clients", "Clients/Acme"])
+        sh.move_folder("Clients", "Work/Clients")  # rename/move with everything inside
+        self.assertIn("Work/Clients/Acme", sh.FOLDERS)
+        self.assertEqual(sh.PROJECTS["b"]["folder"], "Work/Clients/Acme")
+        with self.assertRaises(ValueError):
+            sh.move_folder("Work", "Work/Clients/Inner")
+
+    def test_delete_folder_moves_content_up(self):
+        sh.delete_folder("Clients")
+        self.assertEqual(sh.PROJECTS["b"]["folder"], "Acme")
+        self.assertEqual(sh.FOLDERS, ["Acme"])
+
+    def test_copy_project_is_independent(self):
+        n = sh.copy_project("a", "Clients")
+        c = sh.PROJECTS[n]
+        self.assertEqual((c["name"], c["folder"], c["sources"]), ("A copy", "Clients", ["/x/s.war"]))
+        self.assertNotEqual(c["dest"], sh.PROJECTS["a"]["dest"])
+        self.assertEqual(sh.PROJECTS[sh.copy_project("a")]["name"], "A copy 2")
+        self.assertEqual(sh.norm_folder(" a / ../b//c "), "a/b/c")
+
+
 class CleanupTests(unittest.TestCase):
     def setUp(self):
         self.d = Path(tempfile.mkdtemp())

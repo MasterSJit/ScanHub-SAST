@@ -44,7 +44,7 @@ def version_line():
 
 
 HOME = Path(os.environ.get("SCANHUB_HOME") or (Path.home() / ".scanhub"))
-CFG_FILE, PRJ_FILE = HOME / "config.json", HOME / "projects.json"
+CFG_FILE, PRJ_FILE, FLD_FILE = HOME / "config.json", HOME / "projects.json", HOME / "folders.json"
 PORT = int(os.environ.get("SCANHUB_PORT", "8765"))
 IS_WIN = os.name == "nt"
 LINE_TOL = 3  # findings in the same file within this many lines count as the same issue
@@ -87,6 +87,89 @@ PROJECTS = jload(PRJ_FILE, {})
 def save_projects():
     with LOCK:
         jsave(PRJ_FILE, PROJECTS)
+
+
+# ───────────────────────── folders (a tree in the sidebar; they only group projects, nothing moves on disk) ─────────────────────────
+FOLDERS = [f for f in jload(FLD_FILE, []) if isinstance(f, str)]
+
+
+def norm_folder(p):
+    """'A / B//C' -> 'A/B/C' ('' = the top level)."""
+    parts = [re.sub(r"[\\/:*?\"<>|]", "_", x).strip()[:60] for x in str(p or "").replace("\\", "/").split("/")]
+    return "/".join(x for x in parts if x and x not in (".", ".."))
+
+
+def save_folders():
+    with LOCK:
+        jsave(FLD_FILE, sorted(set(FOLDERS)))
+
+
+def add_folder(path):
+    """Create a folder and its parents."""
+    parts = norm_folder(path).split("/") if norm_folder(path) else []
+    for i in range(1, len(parts) + 1):
+        f = "/".join(parts[:i])
+        if f not in FOLDERS:
+            FOLDERS.append(f)
+    return "/".join(parts)
+
+
+def in_folder(f, root):
+    return f == root or f.startswith(root + "/")
+
+
+def move_folder(src, dst):
+    """Move or rename folder `src` to the full new path `dst`, with everything inside it."""
+    src, dst = norm_folder(src), norm_folder(dst)
+    if not src or not dst:
+        raise ValueError("Folder name is required")
+    if in_folder(dst, src):
+        if dst == src:
+            return
+        raise ValueError("A folder cannot be moved into itself")
+    if dst in FOLDERS:
+        raise ValueError("A folder with that name already exists there")
+    with LOCK:
+        for i, f in enumerate(FOLDERS):
+            if in_folder(f, src):
+                FOLDERS[i] = dst + f[len(src):]
+        for p in PROJECTS.values():
+            if in_folder(p.get("folder", ""), src):
+                p["folder"] = dst + p["folder"][len(src):]
+    add_folder(dst)
+
+
+def delete_folder(path):
+    """Delete a folder: its projects and sub-folders move up one level, nothing is deleted from disk."""
+    path = norm_folder(path)
+    parent = path.rsplit("/", 1)[0] if "/" in path else ""
+    up = lambda f: (parent + "/" if parent else "") + f[len(path) + 1:]  # 'path/x/y' -> 'parent/x/y'
+    with LOCK:
+        FOLDERS[:] = [up(f) if f != path and in_folder(f, path) else f for f in FOLDERS if f != path]
+        for p in PROJECTS.values():
+            if in_folder(p.get("folder", ""), path):
+                p["folder"] = up(p["folder"]) if p["folder"] != path else parent
+
+
+def copy_project(pid, folder=None):
+    """Duplicate a project (name + ' copy', its own output folder, same sources and commands). Results are not copied."""
+    src = PROJECTS[pid]
+    base, n = src["name"][:50] + " copy", 1
+    names = {safe(p["name"]) for p in PROJECTS.values()}
+    name = base
+    while safe(name) in names:
+        n += 1
+        name = f"{base} {n}"
+    nid = uuid.uuid4().hex[:8]
+    dest = Path(src["dest"]).parent / safe(name)  # next to the original (normally ~/ScanHub)
+    new = {**json.loads(json.dumps(src)), "name": name, "dest": str(dest), "created": time.strftime("%Y-%m-%d %H:%M"),
+           "folder": norm_folder(folder if folder is not None else src.get("folder", ""))}
+    new.pop("last", None)
+    dest.mkdir(parents=True, exist_ok=True)
+    with LOCK:
+        PROJECTS[nid] = new
+    save_projects()
+    return nid
 
 
 def safe(s):
@@ -2144,6 +2227,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(INDEX.replace("__VERSION__", VERSION), "text/html")
         if u.path == "/version":  # server only listens on 127.0.0.1 and guard() checks the Host header
             return self.send({"version": VERSION, "build": version_line()})
+        if u.path == "/api/folders":
+            return self.send(sorted(set(FOLDERS)))
         if u.path == "/api/projects":
             return self.send([{**p, "snap": snapshot(i)} for i, p in PROJECTS.items()])
         if u.path == "/api/config":
@@ -2224,6 +2309,37 @@ class H(BaseHTTPRequestHandler):
                         CFG[k] = str(b[k]).strip()
                 jsave(CFG_FILE, CFG)
                 return self.send({"ok": True})
+            if u.path == "/api/folder":
+                op, path = b.get("op"), norm_folder(b.get("path", ""))
+                try:
+                    if op == "create":
+                        if not path:
+                            return self.err("Folder name is required")
+                        add_folder(path)
+                    elif op == "move":  # also used to rename: to = the full new path
+                        move_folder(path, b.get("to", ""))
+                    elif op == "delete":
+                        delete_folder(path)
+                    else:
+                        return self.err("unknown folder operation")
+                except ValueError as e:
+                    return self.err(str(e))
+                save_folders()
+                save_projects()
+                return self.send({"ok": True})
+            if u.path == "/api/move":
+                dst = add_folder(b.get("folder", "")) if b.get("folder") else ""
+                for i in b.get("ids", []):
+                    if i in PROJECTS:
+                        PROJECTS[i]["folder"] = dst
+                save_folders()
+                save_projects()
+                return self.send({"ok": True})
+            if u.path == "/api/copy":
+                dst = add_folder(b.get("folder", "")) if b.get("folder") else ""
+                ids = [copy_project(i, dst) for i in b.get("ids", []) if i in PROJECTS]
+                save_folders()
+                return self.send({"ok": True, "ids": ids})
             if u.path == "/api/project":
                 name = safe(b.get("name", ""))[:60]
                 if not b.get("name", "").strip():
@@ -2428,6 +2544,10 @@ input[type=checkbox],input[type=radio]{accent-color:var(--a1);width:15px;height:
 .proj{position:relative;padding:10px 12px 10px 16px;border-radius:12px;cursor:pointer;margin-top:8px;border:1px solid var(--line);background:var(--card);animation:rise .4s var(--ease) both}
 .proj:hover{transform:translateX(3px);border-color:var(--line2);box-shadow:var(--shadow)}
 .proj::before{content:"";position:absolute;left:0;top:10px;bottom:10px;width:3px;border-radius:3px;background:transparent;transition:background .25s}
+.fold{display:flex;align-items:center;gap:6px;padding:7px 10px;border-radius:10px;cursor:pointer;margin-top:6px;border:1px dashed var(--line);user-select:none}.fold:hover{border-color:var(--line2)}.fold.on{border-color:var(--a1);border-style:solid}.fold .nm{flex:1;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.fold small{opacity:.7}.fold .arw{width:12px;opacity:.7}
+.drop{outline:2px dashed var(--a1);outline-offset:1px;background:var(--glow)}
+#ftool{display:flex;flex-wrap:wrap;gap:4px;margin-top:8px;padding:6px 0;align-items:center;position:sticky;top:-1px;z-index:3;background:var(--bg)}#ftool button{padding:3px 8px}#ftool button:disabled{opacity:.4;cursor:default}#ftool .fpath{flex-basis:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#list{min-height:60px}
 .proj.on{border-color:var(--a1);box-shadow:0 0 0 3px var(--glow)}.proj.on::before{background:linear-gradient(var(--a1),var(--a2))}
 .proj small{display:block;color:var(--muted);font-size:12px;margin-top:1px}
 .proj{display:flex;align-items:center;gap:11px}.proj .meta{min-width:0;overflow:hidden;white-space:nowrap}.proj .nm{font-weight:560;overflow:hidden;text-overflow:ellipsis}
@@ -2436,7 +2556,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--a1);width:15px;height:
 .av .dot.run{background:var(--warn);animation:pulse 1.1s ease-in-out infinite}.proj.on .av{background:linear-gradient(135deg,var(--a1),var(--a2));color:#fff;border-color:transparent}
 #newBtn{width:100%;display:flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap}
 aside{overflow-x:hidden;transition:width .32s var(--ease),padding .32s var(--ease)}
-:root[data-nav=c] aside{width:74px;padding:14px 12px}:root[data-nav=c] .proj .meta,:root[data-nav=c] #newBtn .lbl{display:none}
+:root[data-nav=c] #ftool{display:none}:root[data-nav=c] aside{width:74px;padding:14px 12px}:root[data-nav=c] .proj .meta,:root[data-nav=c] #newBtn .lbl{display:none}
 :root[data-nav=c] .proj{justify-content:center;padding:9px 6px}:root[data-nav=c] .proj::before{display:none}
 #navBtn{padding:7px 9px;line-height:0}#navBtn svg{width:18px;height:18px}
 #updBtn{animation:ping 2.4s ease-out infinite;box-shadow:none}
@@ -2514,7 +2634,7 @@ label{display:block;margin:12px 0 5px;color:var(--muted);font-size:12px;font-wei
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
 </style></head><body>
 <header><button class=g id=navBtn onclick="toggleNav()" title="Collapse / expand the sidebar ( [ )"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg></button><div class=brand><div class=logo>S</div><h1>ScanHub</h1></div><span id=chips class=row></span><span class=sp></span><button class=g id=updBtn style="display:none" onclick="showUpd()">⬆ Update</button><span class=muted id=ver title="About this build">v__VERSION__</span><button class=g id=themeBtn onclick="toggleTheme()" title="Switch light / dark"><svg class=sun viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx=12 cy=12 r=4.2 /><path d="M12 2v2.5M12 19.5V22M4.2 4.2l1.8 1.8M18 18l1.8 1.8M2 12h2.5M19.5 12H22M4.2 19.8L6 18M18 6l1.8-1.8"/></svg><svg class=moon viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a6.7 6.7 0 0 0 9.8 9.8z"/></svg></button><button class=g onclick="openSetup()">Setup</button><button class=g onclick="openSettings()">Settings</button></header>
-<div class=wrap><aside><button id=newBtn onclick="openNew()" title="New project"><span>+</span><span class=lbl> New project</span></button><div id=list></div></aside>
+<div class=wrap><aside><button id=newBtn onclick="openNew()" title="New project"><span>+</span><span class=lbl> New project</span></button><div id=ftool></div><div id=list></div></aside>
 <main id=main><div class=empty><div class=big>⌁</div><h2>No project yet</h2><p>Create a project, drop your WAR / JAR / APK and let Semgrep, CodeQL and SonarQube do the rest.</p><button onclick="openNew()">+ New project</button></div></main></div>
 
 <dialog id=dNew><form method=dialog onsubmit="return false"><b>New project</b>
@@ -2582,8 +2702,41 @@ setInterval(()=>{if(!RS)return;if(RS.id!=cur){RS=null;return}const m=$('#main'),
   if(!RS.mainDone&&m){m.scrollTop=RS.main;if(Math.abs(m.scrollTop-RS.main)<3||late)RS.mainDone=true}
   if(!RS.logDone&&L){if(RS.bottom)RS.logDone=true;else{L.scrollTop=RS.log;if(Math.abs(L.scrollTop-RS.log)<3||late)RS.logDone=true}}
   if(RS.mainDone&&RS.logDone)RS=null},120);
-async function load(keep){P=await api('/api/projects');renderList();if(cur&&!P.find(p=>p.snap.id==cur))cur=null;if(!keep){let sv=null;try{sv=sessionStorage.getItem('sh-cur')}catch(e){}show(cur||(sv&&P.find(p=>p.snap.id==sv)?sv:null))}}
-function renderList(){const l=$('#list');l.replaceChildren(...P.map(p=>h('div',{class:'proj'+(p.snap.id==cur?' on':''),style:'animation-delay:'+(P.indexOf(p)*.05)+'s',onclick:()=>show(p.snap.id),title:p.name},h('span',{class:'av'},(p.name.trim()[0]||'?').toUpperCase(),h('i',{class:'dot'+(p.snap.running?' run':'')})),h('div',{class:'meta'},h('div',{class:'nm'},p.name),h('small',{},p.snap.running?'running...':(p.last?'last: '+p.last.time:'not run yet'))))))}
+async function load(keep){P=await api('/api/projects');FL=await api('/api/folders');renderList();if(cur&&!P.find(p=>p.snap.id==cur))cur=null;if(!keep){let sv=null;try{sv=sessionStorage.getItem('sh-cur')}catch(e){}show(cur||(sv&&P.find(p=>p.snap.id==sv)?sv:null))}}
+let FL=[],curF='',CLIP=null;
+const FOLD=()=>{try{return new Set(JSON.parse(localStorage.getItem('sh-fold')||'[]'))}catch(e){return new Set()}},setFold=x=>{try{localStorage.setItem('sh-fold',JSON.stringify([...x]))}catch(e){}};
+const parentOf=f=>f.includes('/')?f.slice(0,f.lastIndexOf('/')):'',baseOf=f=>f.slice(f.lastIndexOf('/')+1);
+const projFolder=id=>((P.find(p=>p.snap.id==id)||{}).folder||'');
+async function dropOn(folder,e){e.preventDefault();e.stopPropagation();document.querySelectorAll('.drop').forEach(x=>x.classList.remove('drop'));let d;try{d=JSON.parse(e.dataTransfer.getData('text/x-sh'))}catch(x){return}
+  if(d.t==='p'){await api(d.copy||e.altKey?'/api/copy':'/api/move',{ids:[d.id],folder})}
+  else if(d.t==='f'){if(d.id===folder||folder===d.id||folder.startsWith(d.id+'/'))return;const to=(folder?folder+'/':'')+baseOf(d.id);if(to!==d.id)await api('/api/folder',{op:'move',path:d.id,to})}
+  if(folder){const c=FOLD();c.delete(folder);setFold(c)}load(true)}
+const dz=(el,folder)=>{el.ondragover=e=>{e.preventDefault();e.stopPropagation();el.classList.add('drop');e.dataTransfer.dropEffect=e.altKey?'copy':'move'};el.ondragleave=()=>el.classList.remove('drop');el.ondrop=e=>dropOn(folder,e);return el};
+function renderList(){const l=$('#list'),col=FOLD(),rows=[];
+  const cnt=f=>P.filter(p=>(p.folder||'')===f||(p.folder||'').startsWith(f+'/')).length;
+  const projRow=(p,d)=>{const r=h('div',{class:'proj'+(p.snap.id==cur?' on':''),draggable:'true',style:'margin-left:'+(d*14)+'px',onclick:()=>{curF=p.folder||'';show(p.snap.id)},title:p.name+(p.folder?'  ('+p.folder+')':''),
+      ondragstart:e=>{e.dataTransfer.setData('text/x-sh',JSON.stringify({t:'p',id:p.snap.id}));e.dataTransfer.effectAllowed='copyMove'}},
+      h('span',{class:'av'},(p.name.trim()[0]||'?').toUpperCase(),h('i',{class:'dot'+(p.snap.running?' run':'')})),h('div',{class:'meta'},h('div',{class:'nm'},p.name),h('small',{},p.snap.running?'running...':(p.last?'last: '+p.last.time:'not run yet'))));return r};
+  const walk=(f,d)=>{for(const fo of FL.filter(x=>parentOf(x)===f).sort((a,b)=>a.localeCompare(b))){const open=!col.has(fo);
+      const r=h('div',{class:'fold'+(curF===fo?' on':''),draggable:'true',style:'margin-left:'+(d*14)+'px',title:fo+'  (drag projects here; Alt = copy)',
+        onclick:()=>{curF=fo;const c=FOLD();open?c.add(fo):c.delete(fo);setFold(c);renderList();tool()},
+        ondragstart:e=>{e.dataTransfer.setData('text/x-sh',JSON.stringify({t:'f',id:fo}));e.dataTransfer.effectAllowed='move'}},
+        h('span',{class:'arw'},open?'▾':'▸'),h('span',{class:'ico'},open?'📂':'📁'),h('span',{class:'nm'},baseOf(fo)),h('small',{},String(cnt(fo))));
+      rows.push(dz(r,fo));if(open)walk(fo,d+1)}
+    for(const p of P.filter(p=>(p.folder||'')===f))rows.push(projRow(p,d))};
+  walk('',0);
+  if(!P.length&&!FL.length)rows.push(h('small',{class:'mu'},'No projects yet'));
+  l.replaceChildren(...rows);dz(l,'');tool()}
+function tool(){const t=$('#ftool');if(!t)return;const b=(txt,tip,fn,dis)=>{const x=h('button',{class:'g sm',title:tip,onclick:fn},txt);if(dis)x.disabled=true;return x};
+  const sel=cur&&P.find(p=>p.snap.id==cur);
+  t.replaceChildren(
+    b('📁+','New folder'+(curF?' inside '+curF:' at the top'),async()=>{const n=prompt('Folder name'+(curF?' (inside '+curF+')':''));if(!n||!n.trim())return;await api('/api/folder',{op:'create',path:(curF?curF+'/':'')+n.trim()});load(true)}),
+    b('Copy','Copy the open project (then Paste into a folder)',()=>{CLIP={mode:'copy',ids:[cur]};tool()},!sel),
+    b('Cut','Move the open project (then Paste into a folder)',()=>{CLIP={mode:'cut',ids:[cur]};tool()},!sel),
+    b('Paste',CLIP?('Paste '+CLIP.mode+' into '+(curF||'the top level')):'Nothing copied yet',async()=>{if(!CLIP)return;const m=CLIP.mode;await api(m==='copy'?'/api/copy':'/api/move',{ids:CLIP.ids,folder:curF});if(m==='cut')CLIP=null;load(true)},!CLIP),
+    b('✎','Rename the selected folder',async()=>{const n=prompt('New name for '+curF,baseOf(curF));if(!n||!n.trim()||n.trim()===baseOf(curF))return;const to=(parentOf(curF)?parentOf(curF)+'/':'')+n.trim();await api('/api/folder',{op:'move',path:curF,to});curF=to;load(true)},!curF),
+    b('🗑','Delete the selected folder (its projects move up, nothing is deleted from disk)',async()=>{if(!confirm('Delete folder "'+curF+'"?\nIts projects and sub-folders move up one level. Nothing is deleted from disk.'))return;await api('/api/folder',{op:'delete',path:curF});curF=parentOf(curF);load(true)},!curF),
+    h('small',{class:'mu fpath'},(CLIP?CLIP.mode+': '+((P.find(p=>p.snap.id==CLIP.ids[0])||{}).name||'')+'  |  ':'')+'in: '+(curF||'top level')))}
 async function chips(){const c=await api('/api/config');const up=c.sonar_status==='UP';
   const ent=Object.entries(c.found),have=ent.filter(e=>e[1]).length,pop=h('div',{id:'toolpop'},...ent.map(([k,v])=>h('span',{class:'chip'+(v?'':' no'),title:v||'not installed - it installs when a scan needs it, or from Setup'},k+(v?' ✓':' ✗'))));
   const tb=h('span',{class:'chip'+(have>=5?'':' no'),style:'cursor:pointer',title:'Installed tools - click to see all',onclick:e=>{e.stopPropagation();pop.classList.toggle('show')}},'tools '+have+'/'+ent.length+' ▾');
