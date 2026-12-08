@@ -459,7 +459,7 @@ def prepare_one(job, src, ext, scan, work, stem, ctx, bins):
 
 
 # ───────────────────────── editable command templates ─────────────────────────
-PLACEHOLDERS = ["semgrep", "codeql", "sonar", "snyk", "bearer", "aikido", "bandit", "gosec", "brakeman", "spotbugs", "psalm", "phpstan", "phpcs", "devskim", "securityscan", "proj", "sdk", "scan", "out", "work", "db", "lang", "suite", "buildmode",
+PLACEHOLDERS = ["semgrep", "codeql", "sonar", "snyk", "bearer", "aikido", "bandit", "gosec", "brakeman", "spotbugs", "psalm", "phpstan", "phpcs", "devskim", "securityscan", "proj", "sdk", "dotnet", "fx", "dll", "scan", "out", "work", "db", "lang", "suite", "buildmode",
                 "key", "name", "url", "token", "wd", "bin", "libs"]
 
 
@@ -805,12 +805,35 @@ def dotnet_sdk():
         r = subprocess.run([dn, "--list-sdks"], capture_output=True, text=True, timeout=30)
     except Exception:
         return ""
-    best = ""
+    found = []
     for ln in r.stdout.splitlines():
         m = re.match(r"\s*(\S+)\s+\[(.+)\]", ln)
         if m and (Path(m.group(2)) / m.group(1)).is_dir():
-            best = str(Path(m.group(2)) / m.group(1))  # --list-sdks prints oldest first
-    return best
+            found.append((m.group(1), str(Path(m.group(2)) / m.group(1))))  # --list-sdks prints oldest first
+    stable = [p for v, p in found if re.match(r"(6|7|8|9)\.", v) and "-" not in v]  # the tool cannot load a preview/newer SDK
+    return (stable or [p for _, p in found] or [""])[-1]
+
+
+def dotnet_exe():
+    return shutil.which("dotnet") or next((str(p / "dotnet") for p in (Path.home() / ".dotnet", Path("/usr/local/share/dotnet"), Path("/usr/share/dotnet"),
+                                                                       Path("/opt/homebrew/opt/dotnet/libexec"), Path("C:/Program Files/dotnet")) if (p / "dotnet").exists()), "")
+
+
+def scs_launch(sdk):
+    """Security Code Scan targets .NET 6 and breaks when a newer SDK is used with that runtime, so start it on the runtime that matches the SDK:
+    'dotnet exec --fx-version <runtime> security-scan.dll'. Returns (dotnet, fx_version, dll) or None."""
+    dn = dotnet_exe()
+    dlls = sorted(Path.home().glob(".dotnet/tools/.store/security-scan/*/security-scan/*/tools/net*/any/security-scan.dll"), key=lambda p: (p.parent.parent.name, p.as_posix()))
+    major = Path(sdk).name.split(".")[0] if sdk else ""
+    if not (dn and dlls and major):
+        return None
+    try:
+        r = subprocess.run([dn, "--list-runtimes"], capture_output=True, text=True, timeout=30).stdout
+    except Exception:
+        return None
+    fx = [m.group(1) for m in re.finditer(r"Microsoft\.NETCore\.App (" + re.escape(major) + r"\.\S+) \[", r) if "-" not in m.group(1)]
+    pref = [d for d in dlls if "/net6.0/" in d.as_posix()] or dlls[-1:]
+    return (dn, fx[-1], str(pref[-1])) if fx else None
 
 
 def do_extra(job, prj, ctx, key, out, work):
@@ -833,7 +856,12 @@ def do_extra(job, prj, ctx, key, out, work):
     ensure_tool(job, key)
     exe = find_tool(key)
     tpl = get_tpl(prj, key)
-    v = {key: exe, "scan": ctx["scan"], "out": out, "work": work, "bin": ctx["bin"] or ctx["scan"], "name": prj["name"], "proj": ctx.get("proj", ""), "sdk": ctx.get("sdk", "")}
+    if key == "securityscan" and tpl == EXTRA[key][2] and (la := scs_launch(ctx.get("sdk", ""))):
+        tpl = "{dotnet} exec --fx-version {fx} {dll} {proj} --export={out} --sdk-path={sdk}"
+        job.log(f"Running Security Code Scan on the .NET {la[1]} runtime to match SDK {Path(ctx['sdk']).name}.")
+    else:
+        la = ("", "", "")
+    v = {key: exe, "dotnet": la[0], "fx": la[1], "dll": la[2], "scan": ctx["scan"], "out": out, "work": work, "bin": ctx["bin"] or ctx["scan"], "name": prj["name"], "proj": ctx.get("proj", ""), "sdk": ctx.get("sdk", "")}
     if key == "psalm" and not (Path(ctx["scan"]) / "psalm.xml").exists():
         run_cmd(job, [exe, "--init", ".", "3"], cwd=str(ctx["scan"]))  # psalm needs a config file
     run_lines(job, tpl, v, str(ctx["scan"]), ok=ok)

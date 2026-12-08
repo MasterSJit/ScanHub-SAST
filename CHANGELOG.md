@@ -14,6 +14,13 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.20.2] - 2026-12-08
+Security Code Scan now runs with the matching .NET SDK and runtime.
+### Fixed
+- "Could not load file or assembly System.Runtime" from Security Code Scan: ScanHub picks the newest stable SDK (6-9, never a preview) and starts the tool with `dotnet exec --fx-version` on the runtime of the same major version. Tested end to end on a .NET 8 project.
+### Deploy notes
+None
+
 ## [0.20.1] - 2026-12-08
 DevSkim now starts on newer .NET runtimes; Security Code Scan build failures are explained instead of failing the run.
 ### Fixed
