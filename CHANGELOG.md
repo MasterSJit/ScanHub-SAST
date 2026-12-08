@@ -14,6 +14,13 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.20.3] - 2026-12-08
+A DevSkim crash on preview .NET runtimes is explained instead of reported as a failure.
+### Fixed
+- DevSkim that cannot start because only .NET 6/8 and a preview 11 runtime exist now shows a clear message (install the stable .NET 10 runtime) and the step is skipped.
+### Deploy notes
+None
+
 ## [0.20.2] - 2026-12-08
 Security Code Scan now runs with the matching .NET SDK and runtime.
 ### Fixed
