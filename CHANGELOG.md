@@ -14,6 +14,19 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.20.0] - 2026-12-08
+Clean-up of scan leftovers, a Clean button, and a Delete that removes the project's files (never the sources).
+### Added
+- Automatic clean-up after every scan: the extracted copy, CodeQL database, caches and temp files are deleted; reports, results and logs stay (Settings: "Clean up work files after every scan").
+- "Clean" button on the project page, shows how much space was freed.
+### Changed
+- "Remove" is now "Delete": it deletes the project's results, reports, logs and work files from disk and keeps the source files (uploaded sources and anything outside the project's own files); the folder is removed if it ends up empty.
+- Regenerating a report rebuilds the source copy for the code snippets and cleans it again afterwards.
+### Fixed
+- Security Code Scan "Failed to find MSBuild path": ScanHub now finds the newest installed .NET SDK and passes it as `--sdk-path`; if no SDK is found the step is skipped with install instructions.
+### Deploy notes
+None
+
 ## [0.19.0] - 2026-12-08
 Scanner support for .NET: C#, VB, ASP.NET (.aspx .ascx .ashx .asmx .cshtml .razor).
 ### Added

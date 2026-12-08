@@ -130,7 +130,42 @@ class RegenerateTests(unittest.TestCase):
         page = (dest / "p_combined_report.html").read_text("utf-8")
         data = json.loads(re.search(r'id=data>(.*?)</script>', page, re.S).group(1))
         self.assertTrue(data["sn"], "snippet missing after regenerate")
-        self.assertTrue((dest / "p_work" / "src").is_dir())
+        self.assertFalse((dest / "p_work").exists(), "work files should be cleaned after the run")
+
+
+class CleanupTests(unittest.TestCase):
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp())
+        (self.d / "p_input").mkdir()
+        (self.d / "p_input" / "app.war").write_bytes(b"x" * 10)
+        (self.d / "p_work" / "src").mkdir(parents=True)
+        (self.d / "p_work" / "src" / "A.java").write_text("class A{}")
+        for n in ("p_semgrep.json", "p_combined_report.html", "p_scan.log", "p_x.tmp", "other.txt"):
+            (self.d / n).write_text("data")
+        self.prj = {"name": "p", "dest": str(self.d), "sources": [str(self.d / "p_input" / "app.war")], "source": str(self.d / "p_input" / "app.war")}
+
+    def test_clean_keeps_results_and_sources(self):
+        self.assertGreater(sh.clean_project(self.prj), 0)
+        self.assertFalse((self.d / "p_work").exists())
+        self.assertFalse((self.d / "p_x.tmp").exists())
+        for n in ("p_semgrep.json", "p_combined_report.html", "p_scan.log", "other.txt", "p_input/app.war"):
+            self.assertTrue((self.d / n).exists(), n)
+
+    def test_delete_keeps_only_sources_and_foreign_files(self):
+        n, _ = sh.delete_project_files(self.prj)
+        self.assertGreaterEqual(n, 4)
+        self.assertEqual(sorted(x.name for x in self.d.iterdir()), ["other.txt", "p_input"])
+        self.assertTrue((self.d / "p_input" / "app.war").exists())
+
+    def test_delete_removes_empty_folder_and_spares_a_source_inside(self):
+        shutil_dest = Path(tempfile.mkdtemp())
+        (shutil_dest / "p_result.json").write_text("x")
+        sh.delete_project_files({"name": "p", "dest": str(shutil_dest), "sources": [], "source": ""})
+        self.assertFalse(shutil_dest.exists())
+        (self.d / "p_mysrc").mkdir()
+        prj = dict(self.prj, sources=[str(self.d / "p_mysrc")])
+        sh.delete_project_files(prj)
+        self.assertTrue((self.d / "p_mysrc").exists())
 
 
 class DotNetTests(unittest.TestCase):

@@ -53,6 +53,7 @@ DEFAULT_CFG = {
     "semgrep": "", "codeql": "", "sonar_scanner": "", "jadx": "", "snyk": "", "bearer": "",
     "semgrep_configs": "p/security-audit,p/owasp-top-ten",
     "sonar_url": "http://localhost:9000", "sonar_token": "", "aikido": "", "aikido_key": "",
+    "auto_clean": "1",  # delete the scan work files (extracted copy, CodeQL database, caches) once a scan finishes
     "sonar_mode": "",  # docker | direct | external ("" = not chosen yet)
     "sonar_home": "~/sonarqube", "setup_done": "",
     "update_url": "", "update_auto": "1",  # manifest URL / folder, and whether to look for updates by itself
@@ -458,7 +459,7 @@ def prepare_one(job, src, ext, scan, work, stem, ctx, bins):
 
 
 # ───────────────────────── editable command templates ─────────────────────────
-PLACEHOLDERS = ["semgrep", "codeql", "sonar", "snyk", "bearer", "aikido", "bandit", "gosec", "brakeman", "spotbugs", "psalm", "phpstan", "phpcs", "devskim", "securityscan", "proj", "scan", "out", "work", "db", "lang", "suite", "buildmode",
+PLACEHOLDERS = ["semgrep", "codeql", "sonar", "snyk", "bearer", "aikido", "bandit", "gosec", "brakeman", "spotbugs", "psalm", "phpstan", "phpcs", "devskim", "securityscan", "proj", "sdk", "scan", "out", "work", "db", "lang", "suite", "buildmode",
                 "key", "name", "url", "token", "wd", "bin", "libs"]
 
 
@@ -763,7 +764,7 @@ EXTRA = {
     "phpstan": ("PHPStan", "phpstan.json", "{phpstan} analyse {scan} --error-format=json --no-progress --level=5 --memory-limit=1G", (0, 1), (".php", ".phtml")),
     "aikido": ("Aikido", "aikido.json", "{aikido} ephemeral-scan {scan} --result-output {out} --no-snippets --disable-telemetry", (0, 1), ()),  # uploads code to Aikido; the result may be JSON or SARIF
     "devskim": ("DevSkim", "devskim.sarif", "{devskim} analyze -I {scan} -f sarif -O {out}", (0, 1), (".cs", ".vb", ".cshtml", ".razor", ".aspx", ".ascx", ".ashx", ".asmx", ".master")),
-    "securityscan": ("SecurityCodeScan", "securityscan.sarif", "{securityscan} {proj} --export={out}", (0, 1, 2, 3), (".cs", ".vb", ".cshtml")),
+    "securityscan": ("SecurityCodeScan", "securityscan.sarif", "{securityscan} {proj} --export={out} --sdk-path={sdk}", (0, 1, 2, 3), (".cs", ".vb", ".cshtml")),
     "phpcs": ("PHPCS", "phpcs.json", "{phpcs} --report=json --report-file={out} --ignore=*/vendor/*,*/node_modules/* {scan}", (0, 1, 2), (".php", ".phtml")),
 }
 # scanner key -> id of its install step in the Setup widget
@@ -794,6 +795,24 @@ def ensure_tool(job, kind):
         raise Skip(f"{kind} was installed but is not on PATH yet; restart ScanHub or set its path.")
 
 
+def dotnet_sdk():
+    """Folder of the newest installed .NET SDK (Security Code Scan needs it to find MSBuild), or ''."""
+    dn = shutil.which("dotnet") or next((str(p / "dotnet") for p in (Path.home() / ".dotnet", Path("/usr/local/share/dotnet"), Path("/usr/share/dotnet"),
+                                                                      Path("/opt/homebrew/opt/dotnet/libexec"), Path("C:/Program Files/dotnet")) if (p / "dotnet").exists()), "")
+    if not dn:
+        return ""
+    try:
+        r = subprocess.run([dn, "--list-sdks"], capture_output=True, text=True, timeout=30)
+    except Exception:
+        return ""
+    best = ""
+    for ln in r.stdout.splitlines():
+        m = re.match(r"\s*(\S+)\s+\[(.+)\]", ln)
+        if m and (Path(m.group(2)) / m.group(1)).is_dir():
+            best = str(Path(m.group(2)) / m.group(1))  # --list-sdks prints oldest first
+    return best
+
+
 def do_extra(job, prj, ctx, key, out, work):
     name, _, _, ok, exts = EXTRA[key]
     if key == "brakeman" and not any((Path(ctx["scan"]) / x).exists() for x in ("config/routes.rb", "Gemfile", "app")):
@@ -806,13 +825,15 @@ def do_extra(job, prj, ctx, key, out, work):
         projs = sorted(Path(ctx["scan"]).rglob("*.sln")) or sorted(Path(ctx["scan"]).rglob("*.csproj"))
         if not projs:
             raise Skip("Security Code Scan builds a .NET project; no .sln/.csproj found (compiled or decompiled-only code cannot be built).")
-        ctx = dict(ctx, proj=str(projs[0]))
+        ctx = dict(ctx, proj=str(projs[0]), sdk=dotnet_sdk())
+        if not ctx["sdk"]:
+            raise Skip("Security Code Scan needs the .NET SDK (MSBuild). Install it from https://dotnet.microsoft.com/download and make sure 'dotnet --list-sdks' works.")
     if key != "aikido" and not has_ext(ctx["scan"], exts):
         raise Skip(f"{name}: no matching files ({', '.join(exts)}) in this project.")
     ensure_tool(job, key)
     exe = find_tool(key)
     tpl = get_tpl(prj, key)
-    v = {key: exe, "scan": ctx["scan"], "out": out, "work": work, "bin": ctx["bin"] or ctx["scan"], "name": prj["name"], "proj": ctx.get("proj", "")}
+    v = {key: exe, "scan": ctx["scan"], "out": out, "work": work, "bin": ctx["bin"] or ctx["scan"], "name": prj["name"], "proj": ctx.get("proj", ""), "sdk": ctx.get("sdk", "")}
     if key == "psalm" and not (Path(ctx["scan"]) / "psalm.xml").exists():
         run_cmd(job, [exe, "--init", ".", "3"], cwd=str(ctx["scan"]))  # psalm needs a config file
     run_lines(job, tpl, v, str(ctx["scan"]), ok=ok)
@@ -1378,6 +1399,66 @@ chips();refresh();
 '''
 
 
+# ───────────────────────── clean up ─────────────────────────
+def _size(p):
+    p = Path(p)
+    try:
+        if p.is_file() or p.is_symlink():
+            return p.lstat().st_size
+        return sum(f.lstat().st_size for f in p.rglob("*") if f.is_file() and not f.is_symlink())
+    except OSError:
+        return 0
+
+
+def _protected(path, prj):
+    """True when a source file/folder of the project is this path or lives inside it (never delete the user's sources)."""
+    try:
+        rp = Path(path).resolve()
+        return any(rp == Path(x).resolve() or rp in Path(x).resolve().parents for x in get_sources(prj))
+    except OSError:
+        return True
+
+
+def clean_project(prj):
+    """Delete the scan work files (extracted copy, CodeQL database, caches, temp files). Reports, results and logs stay.
+    The extracted copy is rebuilt from the source whenever the report is regenerated. Returns the bytes freed."""
+    dest, name, freed = Path(prj["dest"]), safe(prj["name"]), 0
+    work = dest / f"{name}_work"
+    if work.exists() and not _protected(work, prj):
+        freed += _size(work)
+        shutil.rmtree(work, ignore_errors=True)
+    if dest.is_dir():
+        for f in dest.iterdir():
+            if f.name.startswith(name + "_") and f.suffix in (".tmp", ".partial", ".part") and not _protected(f, prj):
+                freed += _size(f)
+                f.unlink(missing_ok=True)
+    return freed
+
+
+def delete_project_files(prj):
+    """Delete everything ScanHub made for the project (work files, results, reports, logs) but never the source files."""
+    dest, name, n, freed = Path(prj["dest"]), safe(prj["name"]), 0, 0
+    if dest.is_dir():
+        for f in list(dest.iterdir()):
+            if not f.name.startswith(name + "_") or f.name == f"{name}_input" or _protected(f, prj):
+                continue
+            freed += _size(f)
+            shutil.rmtree(f, ignore_errors=True) if f.is_dir() and not f.is_symlink() else f.unlink(missing_ok=True)
+            n += 1
+        try:
+            dest.rmdir()  # only succeeds when nothing else (e.g. the uploaded sources) is left
+        except OSError:
+            pass
+    return n, freed
+
+
+def human(n):
+    for u in ("B", "KB", "MB", "GB"):
+        if n < 1024 or u == "GB":
+            return f"{n:.0f} {u}" if u == "B" else f"{n:.1f} {u}"
+        n /= 1024
+
+
 # ───────────────────────── pipeline ─────────────────────────
 def pipeline(pid, sel, report_only, opts=None):
     prj, job = PROJECTS[pid], get_job(pid)
@@ -1460,6 +1541,12 @@ def pipeline(pid, sel, report_only, opts=None):
                     attempt(k, lambda k=k, v=v: do_extra(job, prj, ctx, k, dest / files[v[0]], work))
         attempt("report", lambda: build_report(prj, dest, name, files, ctx["scan"], job, opts))
         job.log("===== Finished =====" if not job.cancel else "===== Cancelled =====")
+        if CFG.get("auto_clean", "1") != "0":
+            try:
+                job.logfile and job.logfile.flush()
+                job.log(f"Cleaned up the scan work files, freed {human(clean_project(prj))} (reports and results are kept).")
+            except Exception as e:
+                job.log(f"Clean-up skipped: {e}", "warn")
         console_hint()
     except Exception as e:
         job.log(f"Unexpected error: {e}", "err")
@@ -2215,10 +2302,17 @@ class H(BaseHTTPRequestHandler):
             if u.path == "/api/delete":
                 if job.running:
                     return self.err("Scan is running", 409)
+                n = freed = 0
+                if b.get("files", True):
+                    n, freed = delete_project_files(prj)
                 PROJECTS.pop(pid, None)
                 JOBS.pop(pid, None)
                 save_projects()
-                return self.send({"ok": True})
+                return self.send({"ok": True, "files": n, "freed": human(freed)})
+            if u.path == "/api/clean":
+                if job.running:
+                    return self.err("Scan is running", 409)
+                return self.send({"ok": True, "freed": human(clean_project(prj))})
         except Exception as e:
             return self.err(f"{type(e).__name__}: {e}", 500)
         self.err("not found", 404)
@@ -2426,6 +2520,7 @@ label{display:block;margin:12px 0 5px;color:var(--muted);font-size:12px;font-wei
 <label>Semgrep rule packs (comma separated)</label><input type=text id=sCfg>
 <label>SonarQube URL</label><input type=text id=sUrl><label>SonarQube token <span id=tokSet class=muted></span></label><input type=password id=sTok placeholder="paste to change"><label>Aikido API key <span id=aikSet class=muted></span></label><input type=password id=sAik placeholder="paste to change (stored only on this computer; sent to Aikido, never logged)"><label>Aikido scanner path (optional)</label><input type=text id=sAikP placeholder="aikido-local-scanner">
 <label>Update source - URL of version.json, or a folder that contains it (see scripts/make-release.sh)</label><input type=text id=sUpd placeholder="https://example.com/scanhub/version.json">
+<label style="display:flex;gap:8px;align-items:center;color:var(--text)"><input type=checkbox id=sClean> Clean up work files (extracted copy, CodeQL database, caches) after every scan</label>
 <label style="display:flex;gap:8px;align-items:center;color:var(--text)"><input type=checkbox id=sUpdAuto> Check for updates automatically</label>
 <div class=row style="margin-top:6px"><button type=button class=g onclick="checkUpdNow(true)">Check now</button><span id=sUpdMsg class=muted></span></div>
 <label>About this build</label><div class=muted id=sBuild></div>
@@ -2527,7 +2622,7 @@ function show(id){
     inp.onchange=()=>{selSync(id)};setTimeout(()=>selSync(id),0);return lab};
   m.replaceChildren(
   h('section',{class:'card'},
-    h('div',{class:'row'},h('div',{class:'title'},p.name),h('span',{class:'sp',style:'flex:1'}),h('button',{class:'g',onclick:async()=>{if(confirm('Remove this project from the list? (files stay on disk)')){await api('/api/delete',{id});cur=null;load()}}},'Remove')),
+    h('div',{class:'row'},h('div',{class:'title'},p.name),h('span',{class:'sp',style:'flex:1'}),h('button',{class:'g',onclick:async()=>{if(confirm('Delete this project?\n\nThis deletes its results, reports, logs and work files from disk.\nYour source files are NOT deleted.')){const r=await api('/api/delete',{id,files:true});cur=null;load();alert('Deleted '+r.files+' item(s), freed '+r.freed)}}},'Delete'),h('button',{class:'g',title:'Delete the scan work files (extracted copy, CodeQL database, caches). Reports and results stay.',onclick:async()=>{const r=await api('/api/clean',{id});alert('Cleaned, freed '+r.freed)}},'Clean')),
     h('div',{class:'muted'},'Reports folder: '+p.dest),h('h3',{},'Sources'),drop,
     h('div',{class:'row'},sp,h('button',{class:'g',onclick:async()=>{await api('/api/source',{id,source:sp.value});await load(1);show(id)}},'Set sources'),h('button',{class:'g',onclick:async()=>{const f=await pickFolder();if(f){sp.value=(sp.value.trim()?sp.value.trim()+'\n':'')+f;await api('/api/source',{id,source:sp.value});await load(1);show(id)}}},'Pick folder...'))),
   h('section',{class:'card'},h('h3',{},'Scan'),
@@ -2696,8 +2791,8 @@ function setPending(fs){pending=fs.length?fs:null;nd.textContent=pending?'Select
 async function createProject(){const d=await api('/api/project',{name:$('#nName').value,dest:$('#nDest').value,source:$('#nPath').value});dNew.close();
   await load(1);cur=d.id;if(pending)await upAll(d.id,pending,null);await load(1);show(d.id)}
 
-async function openSettings(){const c=await chips();sSem.value=c.semgrep;sCq.value=c.codeql;sSc.value=c.sonar_scanner;sJx.value=c.jadx;sCfg.value=c.semgrep_configs;sUrl.value=c.sonar_url;sTok.value='';tokSet.textContent=c.sonar_token_set?'(saved)':'(not set)';sAik.value='';aikSet.textContent=c.aikido_key_set?'(saved)':'(not set)';sAikP.value=c.aikido||'';sBuild.textContent=c.build;sUpd.value=c.update_url||'';sUpdAuto.checked=c.update_auto!=='0';$('#sUpdMsg').textContent='';dSet.showModal()}
-async function saveSettings(){await api('/api/config',{semgrep:sSem.value,codeql:sCq.value,sonar_scanner:sSc.value,jadx:sJx.value,semgrep_configs:sCfg.value,sonar_url:sUrl.value,sonar_token:sTok.value,aikido_key:sAik.value,aikido:sAikP.value,update_url:sUpd.value,update_auto:sUpdAuto.checked?'1':'0'});updPoll();dSet.close();chips()}
+async function openSettings(){const c=await chips();sSem.value=c.semgrep;sCq.value=c.codeql;sSc.value=c.sonar_scanner;sJx.value=c.jadx;sCfg.value=c.semgrep_configs;sUrl.value=c.sonar_url;sTok.value='';tokSet.textContent=c.sonar_token_set?'(saved)':'(not set)';sAik.value='';aikSet.textContent=c.aikido_key_set?'(saved)':'(not set)';sAikP.value=c.aikido||'';sBuild.textContent=c.build;sUpd.value=c.update_url||'';sUpdAuto.checked=c.update_auto!=='0';sClean.checked=c.auto_clean!=='0';$('#sUpdMsg').textContent='';dSet.showModal()}
+async function saveSettings(){await api('/api/config',{semgrep:sSem.value,codeql:sCq.value,sonar_scanner:sSc.value,jadx:sJx.value,semgrep_configs:sCfg.value,sonar_url:sUrl.value,sonar_token:sTok.value,aikido_key:sAik.value,aikido:sAikP.value,update_url:sUpd.value,update_auto:sUpdAuto.checked?'1':'0',auto_clean:sClean.checked?'1':'0'});updPoll();dSet.close();chips()}
 document.querySelector('aside').addEventListener('scroll',()=>svScroll());$('#main').addEventListener('scroll',()=>svScroll());addEventListener('pagehide',()=>svScroll(true));
 chips().then(c=>{if(!c.setup_done)openSetup()});load();setInterval(()=>load(1),5000);setInterval(chips,15000);setTimeout(updPoll,12000);setInterval(updPoll,60000);
 </script></body></html>"""
