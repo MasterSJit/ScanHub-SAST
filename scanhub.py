@@ -1428,7 +1428,7 @@ a{color:var(--ac)}.act{display:flex;gap:8px;flex-wrap:wrap;align-items:center;ma
 <select id=stf><option value="">Any status</option><option>Open</option><option>Confirmed</option><option>False positive</option><option>Fixed</option><option>Accepted risk</option></select>
 <select id=sort><option value=sev>Sort: severity</option><option value=file>Sort: file</option><option value=tools>Sort: most tools</option></select>
 <button id=grp>Group by file</button><button id=exp>Expand all</button><button id=col>Collapse all</button><span class=mu id=cnt></span></div>
-<div id=list></div><div class=bar><button id=more style="display:none">Show more</button></div>
+<div id=list></div>
 </main>
 <div class=modal id=md><div class=dlg id=mdc></div></div>
 <script type="application/json" id=data>__DATA__</script>
@@ -1438,7 +1438,7 @@ const D=JSON.parse(document.getElementById('data').textContent),$=s=>document.qu
 const SC={Critical:'#7c3aed',High:'#dc2626',Medium:'#d97706',Low:'#2563eb',Info:'#64748b'},TC={Semgrep:'#0ea5e9',CodeQL:'#16a34a',SonarQube:'#f59e0b',Snyk:'#a855f7',Bearer:'#ec4899',Aikido:'#14b8a6'};
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const TK='sh-tri-'+D.meta.name;let TRI={};try{TRI=JSON.parse(localStorage.getItem(TK)||'{}')}catch(e){}
-const S={tools:new Set(D.tools.filter(t=>t.on).map(t=>t.name)),tol:D.meta.tol,cat:'all',sev:new Set(SEV),q:'',st:'',sort:'sev',grp:false,lim:150,open:new Set()};
+const S={tools:new Set(D.tools.filter(t=>t.on).map(t=>t.name)),tol:D.meta.tol,cat:'all',sev:new Set(SEV),q:'',st:'',sort:'sev',grp:false,lim:1e9,open:new Set()};
 let CL=[];S.mask=true;
 function cluster(){const by={};D.f.forEach(f=>{if(S.tools.has(f.tool))(by[f.fk]=by[f.fk]||[]).push(f)});CL=[];
  Object.values(by).forEach(it=>{it.sort((a,b)=>a.line-b.line);const cs=[];
@@ -1468,7 +1468,7 @@ function fixInline(c){return '<div class=fixp><h4>How to fix</h4>'+fixText(c).ma
 function body(c){const v=vline(c);return `<div class=vl><b>Line ${c.line}${c.items.some(x=>x.cwe.length)?' &middot; CWE-'+[...new Set(c.items.flatMap(x=>x.cwe))].join(', CWE-'):''}</b>${v?'<pre class=code style="padding:6px 12px;margin:4px 0">'+esc(v)+'</pre>':''}</div>`+snip(c)+`<table class=it><tr><th>Tool</th><th>Severity</th><th>Rule</th><th>Line</th><th>Message</th></tr>`+c.items.map(x=>`<tr><td>${esc(x.tool)}</td><td><span class="sb ${x.sev}">${x.sev}</span></td><td>${x.link?`<a href="${esc(x.link)}" target=_blank rel=noopener>${esc(x.rule)}</a>`:esc(x.rule)}</td><td>${x.line}</td><td>${esc(x.msg)}</td></tr>`).join('')+'</table>'+
  `<div class=act><button class=p onclick="fix(${c.id})">How to fix</button><button onclick="cp(${c.id})">Copy details</button><label>Status <select class=st onchange="setSt(${c.id},this.value)">`+['Open','Confirmed','False positive','Fixed','Accepted risk'].map(s=>`<option${stOf(c)===s?' selected':''}>${s}</option>`).join('')+'</select></label></div>'+fixInline(c)}
 function row(c){const o=S.open.has(c.id);return `<div class="row${o?' open':''}" id=r${c.id}><div class=hd onclick="tg(${c.id})"><span class=chev>&#9656;</span><span class="sb ${c.sev}">${c.sev}</span><span class=fl>${esc(c.file.split('/').slice(-2).join('/'))}:${c.line}</span>${c.tools.map(t=>`<span class=tg style="border-color:${TC[t]||'#888'}">${t}</span>`).join('')}${c.common?`<span class=tg>${c.tools.length}/${S.tools.size}</span>`:''}${stOf(c)!=='Open'?`<span class=tg>${esc(stOf(c))}</span>`:''}<span class=ms>${esc(c.items[0].msg)}</span></div><div class=bd>${o?body(c):''}</div></div>`}
-let V=[];function render(){V=vis();$('#cnt').textContent=V.length+' shown';let h='',last=null;V.slice(0,S.lim).forEach(c=>{if(S.grp&&c.file!==last){h+=`<h4 class=fl style="margin:14px 0 2px">${esc(c.file)}</h4>`;last=c.file}h+=row(c)});$('#list').innerHTML=h||'<div class="box mu">Nothing matches.</div>';$('#more').style.display=V.length>S.lim?'':'none'}
+let V=[];function render(){V=vis();$('#cnt').textContent=V.length+' shown';let h='',last=null;V.slice(0,S.lim).forEach(c=>{if(S.grp&&c.file!==last){h+=`<h4 class=fl style="margin:14px 0 2px">${esc(c.file)}</h4>`;last=c.file}h+=row(c)});$('#list').innerHTML=h||'<div class="box mu">Nothing matches.</div>'}
 function refresh(){cluster();stats();render()}
 function tg(id){const e=$('#r'+id),c=CL[id];if(S.open.has(id)){S.open.delete(id);e.classList.remove('open')}else{S.open.add(id);e.classList.add('open');e.querySelector('.bd').innerHTML=body(c)}}
 function setSt(id,v){TRI[CL[id].key]=v;localStorage.setItem(TK,JSON.stringify(TRI))}
@@ -1506,10 +1506,10 @@ function chips(){$('#cats').innerHTML=[['all','All'],['common','Common'],['uniqu
  $('#sevs').innerHTML=SEV.map(s=>`<button class="${S.sev.has(s)?'on':''}" data-s="${s}">${s}</button>`).join(' ')}
 $('#cats').onclick=e=>{if(e.target.dataset.c){S.cat=e.target.dataset.c;chips();render()}};
 $('#sevs').onclick=e=>{const s=e.target.dataset.s;if(s){S.sev.has(s)?S.sev.delete(s):S.sev.add(s);chips();render()}};
-$('#q').oninput=e=>{S.q=e.target.value;S.lim=150;render()};$('#stf').onchange=e=>{S.st=e.target.value;render()};$('#sort').onchange=e=>{S.sort=e.target.value;render()};
+$('#q').oninput=e=>{S.q=e.target.value;render()};$('#stf').onchange=e=>{S.st=e.target.value;render()};$('#sort').onchange=e=>{S.sort=e.target.value;render()};
 $('#grp').onclick=e=>{S.grp=!S.grp;e.target.classList.toggle('on',S.grp);render()};
 $('#exp').onclick=()=>{V.slice(0,S.lim).forEach(c=>S.open.add(c.id));render()};$('#col').onclick=()=>{S.open.clear();render()};
-$('#more').onclick=()=>{S.lim+=200;render()};
+
 document.addEventListener('keydown',e=>{if(e.key==='/'&&document.activeElement.tagName!=='INPUT'){e.preventDefault();$('#q').focus()}if(e.key==='Escape')$('#md').classList.remove('show')});
 chips();refresh();
 </script></body></html>

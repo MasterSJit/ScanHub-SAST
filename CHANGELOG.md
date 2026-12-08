@@ -14,6 +14,13 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.21.1] - 2026-12-08
+The HTML report lists every finding at once.
+### Changed
+- Removed the "Show more" button: all findings are shown on the page (the list used to stop at 150 and load 200 more per click).
+### Deploy notes
+None
+
 ## [0.21.0] - 2026-12-08
 Folders: organise projects in a tree, with drag and drop and Copy / Cut / Paste buttons.
 ### Added
