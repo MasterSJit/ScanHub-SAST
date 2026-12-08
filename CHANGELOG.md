@@ -14,6 +14,14 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.20.1] - 2026-12-08
+DevSkim now starts on newer .NET runtimes; Security Code Scan build failures are explained instead of failing the run.
+### Fixed
+- DevSkim "Command exited with code 150" (installed .NET tool wanted runtime 10 but only 6 and 11 exist): ScanHub now runs tools with `DOTNET_ROLL_FORWARD=Major` (your own value wins).
+- Security Code Scan that cannot build the solution (preview SDK, old .NET Framework project) is skipped with a clear reason rather than reported as a failure.
+### Deploy notes
+None
+
 ## [0.20.0] - 2026-12-08
 Clean-up of scan leftovers, a Clean button, and a Delete that removes the project's files (never the sources).
 ### Added
