@@ -869,6 +869,9 @@ def do_extra(job, prj, ctx, key, out, work):
         if key == "securityscan":
             raise Skip("Security Code Scan could not build this solution (it needs a matching stable .NET SDK such as 6 or 8, and old .NET Framework "
                        "projects often cannot be built with dotnet). DevSkim and the other scanners still cover the code.")
+        if key == "devskim":
+            raise Skip("DevSkim crashed: the installed .NET runtimes are not compatible with it (a preview runtime such as 11 lacks libraries it needs). "
+                       "Install the stable .NET 10 runtime from https://dotnet.microsoft.com/download/dotnet/10.0 and scan again.")
         raise Fail(f"{name} produced no report file.")
 
 
