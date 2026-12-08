@@ -14,6 +14,13 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.20.4] - 2026-12-08
+DevSkim now completes on big .NET projects.
+### Fixed
+- DevSkim crashed on large source trees (logger error with the preview .NET 11 runtime). It now skips vendor/build folders (bin, obj, packages, node_modules, dist, .vs, *.min.js) and runs quietly; on the real Scholrship project it finishes and reports 1530 findings.
+### Deploy notes
+None
+
 ## [0.20.3] - 2026-12-08
 A DevSkim crash on preview .NET runtimes is explained instead of reported as a failure.
 ### Fixed
