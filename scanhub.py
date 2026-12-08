@@ -98,13 +98,13 @@ OSNAME = {"Darwin": "mac", "Windows": "windows"}.get(platform.system(), "linux")
 def EXTRA_BIN_DIRS():
     h = Path.home()
     if OSNAME == "windows":
-        return [Path(sys.executable).parent / "Scripts", h / "AppData/Roaming/Python/Scripts", h / "scoop/shims"]
+        return [Path(sys.executable).parent / "Scripts", h / "AppData/Roaming/Python/Scripts", h / "scoop/shims", h / ".dotnet/tools"]
     return ([Path("/opt/homebrew/bin"), Path("/usr/local/bin"), h / ".local/bin", h / "go/bin", h / ".composer/vendor/bin",
-             h / ".config/composer/vendor/bin", h / ".gem/ruby/bin"] + sorted(h.glob("Library/Python/*/bin")) + sorted(h.glob(".gem/ruby/*/bin")))
+             h / ".config/composer/vendor/bin", h / ".gem/ruby/bin", h / ".dotnet/tools"] + sorted(h.glob("Library/Python/*/bin")) + sorted(h.glob(".gem/ruby/*/bin")))
 
 
 MORE_TOOLS = {"bandit": ["bandit"], "gosec": ["gosec"], "brakeman": ["brakeman"], "spotbugs": ["spotbugs"], "mobsf": ["mobsf"],
-              "psalm": ["psalm"], "phpstan": ["phpstan"], "phpcs": ["phpcs"], "aikido": ["aikido-local-scanner"]}
+              "psalm": ["psalm"], "phpstan": ["phpstan"], "phpcs": ["phpcs"], "devskim": ["devskim"], "securityscan": ["security-scan"], "aikido": ["aikido-local-scanner"]}
 
 
 def find_tool(kind):
@@ -458,7 +458,7 @@ def prepare_one(job, src, ext, scan, work, stem, ctx, bins):
 
 
 # ───────────────────────── editable command templates ─────────────────────────
-PLACEHOLDERS = ["semgrep", "codeql", "sonar", "snyk", "bearer", "aikido", "bandit", "gosec", "brakeman", "spotbugs", "psalm", "phpstan", "phpcs", "scan", "out", "work", "db", "lang", "suite", "buildmode",
+PLACEHOLDERS = ["semgrep", "codeql", "sonar", "snyk", "bearer", "aikido", "bandit", "gosec", "brakeman", "spotbugs", "psalm", "phpstan", "phpcs", "devskim", "securityscan", "proj", "scan", "out", "work", "db", "lang", "suite", "buildmode",
                 "key", "name", "url", "token", "wd", "bin", "libs"]
 
 
@@ -565,7 +565,7 @@ def do_snyk(job, prj, ctx, out, work):
 
 
 LANGS = {"java-kotlin": (".java", ".kt"), "javascript-typescript": (".js", ".jsx", ".ts", ".tsx", ".mjs"),
-         "python": (".py",), "csharp": (".cs",), "go": (".go",),
+         "python": (".py",), "csharp": (".cs", ".cshtml", ".razor", ".aspx", ".ascx", ".ashx", ".asmx"), "go": (".go",),
          "cpp": (".c", ".cc", ".cpp", ".h", ".hpp"), "ruby": (".rb",), "swift": (".swift",), "rust": (".rs",)}
 PACKS = {"java-kotlin": "java", "javascript-typescript": "javascript", "python": "python",
          "csharp": "csharp", "go": "go", "cpp": "cpp", "ruby": "ruby", "swift": "swift", "rust": "rust"}
@@ -762,6 +762,8 @@ EXTRA = {
     "psalm": ("Psalm", "psalm.sarif", "{psalm} --root={scan} --taint-analysis --report={out} --no-progress --no-cache", (0, 1, 2), (".php", ".phtml")),
     "phpstan": ("PHPStan", "phpstan.json", "{phpstan} analyse {scan} --error-format=json --no-progress --level=5 --memory-limit=1G", (0, 1), (".php", ".phtml")),
     "aikido": ("Aikido", "aikido.json", "{aikido} ephemeral-scan {scan} --result-output {out} --no-snippets --disable-telemetry", (0, 1), ()),  # uploads code to Aikido; the result may be JSON or SARIF
+    "devskim": ("DevSkim", "devskim.sarif", "{devskim} analyze -I {scan} -f sarif -O {out}", (0, 1), (".cs", ".vb", ".cshtml", ".razor", ".aspx", ".ascx", ".ashx", ".asmx", ".master")),
+    "securityscan": ("SecurityCodeScan", "securityscan.sarif", "{securityscan} {proj} --export={out}", (0, 1, 2, 3), (".cs", ".vb", ".cshtml")),
     "phpcs": ("PHPCS", "phpcs.json", "{phpcs} --report=json --report-file={out} --ignore=*/vendor/*,*/node_modules/* {scan}", (0, 1, 2), (".php", ".phtml")),
 }
 # scanner key -> id of its install step in the Setup widget
@@ -800,12 +802,17 @@ def do_extra(job, prj, ctx, key, out, work):
         raise Skip("SpotBugs needs compiled Java classes (a WAR/JAR/APK); only source was found.")
     if key == "aikido" and not (CFG.get("aikido_key") or os.environ.get("AIKIDO_API_KEY")):
         raise Skip("Aikido needs your API key: Settings > Aikido API key (create one in Aikido: Settings > Integrations > Local Scanner).")
+    if key == "securityscan":
+        projs = sorted(Path(ctx["scan"]).rglob("*.sln")) or sorted(Path(ctx["scan"]).rglob("*.csproj"))
+        if not projs:
+            raise Skip("Security Code Scan builds a .NET project; no .sln/.csproj found (compiled or decompiled-only code cannot be built).")
+        ctx = dict(ctx, proj=str(projs[0]))
     if key != "aikido" and not has_ext(ctx["scan"], exts):
         raise Skip(f"{name}: no matching files ({', '.join(exts)}) in this project.")
     ensure_tool(job, key)
     exe = find_tool(key)
     tpl = get_tpl(prj, key)
-    v = {key: exe, "scan": ctx["scan"], "out": out, "work": work, "bin": ctx["bin"] or ctx["scan"], "name": prj["name"]}
+    v = {key: exe, "scan": ctx["scan"], "out": out, "work": work, "bin": ctx["bin"] or ctx["scan"], "name": prj["name"], "proj": ctx.get("proj", "")}
     if key == "psalm" and not (Path(ctx["scan"]) / "psalm.xml").exists():
         run_cmd(job, [exe, "--init", ".", "3"], cwd=str(ctx["scan"]))  # psalm needs a config file
     run_lines(job, tpl, v, str(ctx["scan"]), ok=ok)
@@ -1584,6 +1591,13 @@ def setup_info(mode=None):
     add("phpcs", f"PHP_CodeSniffer - PHP coding standard / style checker. {more}", find_tool("phpcs"),
         [brew, "install", "php-code-sniffer"] if brew else ([comp, "global", "require", "squizlabs/php_codesniffer"] if comp else None),
         "Install PHP + Composer then: composer global require squizlabs/php_codesniffer", optional=True)
+    dn = shutil.which("dotnet")
+    add("devskim", f".NET / C# / ASP.NET (.cs .aspx .cshtml) - Microsoft DevSkim, no build needed (needs the .NET SDK). {more}", find_tool("devskim"),
+        [dn, "tool", "install", "--global", "Microsoft.CST.DevSkim.CLI"] if dn else None,
+        "Install the .NET SDK (https://dotnet.microsoft.com/download) then: dotnet tool install --global Microsoft.CST.DevSkim.CLI", optional=True)
+    add("securityscan", f".NET Security Code Scan - taint analysis, needs a buildable .sln/.csproj. {more}", find_tool("securityscan"),
+        [dn, "tool", "install", "--global", "security-scan"] if dn else None,
+        "Install the .NET SDK then: dotnet tool install --global security-scan", optional=True)
     if mode == "docker":
         add("docker", "Docker", shutil.which("docker"), None, LINKS["docker"])
     if mode == "direct":
@@ -2422,8 +2436,8 @@ const $=s=>document.querySelector(s);
 const h=(t,a,...c)=>{const e=document.createElement(t);for(const k in a||{})k.startsWith('on')?e[k]=a[k]:e.setAttribute(k,a[k]);c.flat().forEach(x=>e.append(x));return e};
 async function api(p,b){const r=await fetch(p,b===undefined?{}:{method:'POST',headers:{'X-ScanHub':'1','Content-Type':'application/json'},body:JSON.stringify(b)});const d=await r.json();if(d.error){alert(d.error);throw d.error}return d}
 let P=[],cur=null,es=null,n=0,follow=true,pending=null;
-const XT=['aikido','bandit','gosec','brakeman','spotbugs','psalm','phpstan','phpcs'],ALLT=['semgrep','codeql','sonarqube','snyk','bearer',...XT],INSK={sonarqube:'sonar'};
-const REL={aikido:[],bandit:['python'],gosec:['go'],brakeman:['ruby'],spotbugs:['java-kotlin'],psalm:['php'],phpstan:['php'],phpcs:['php']};
+const XT=['aikido','bandit','gosec','brakeman','spotbugs','psalm','phpstan','phpcs','devskim','securityscan'],ALLT=['semgrep','codeql','sonarqube','snyk','bearer',...XT],INSK={sonarqube:'sonar'};
+const REL={aikido:[],bandit:['python'],gosec:['go'],brakeman:['ruby'],spotbugs:['java-kotlin'],psalm:['php'],phpstan:['php'],phpcs:['php'],devskim:['csharp'],securityscan:['csharp']};
 const STEPS=['prepare',...ALLT,'report'];
 
 const SC={get(){try{return JSON.parse(localStorage.getItem('sh-scroll')||'{}')}catch(e){return{}}},set(o){try{localStorage.setItem('sh-scroll',JSON.stringify(o))}catch(e){}}};

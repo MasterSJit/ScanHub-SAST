@@ -133,6 +133,19 @@ class RegenerateTests(unittest.TestCase):
         self.assertTrue((dest / "p_work" / "src").is_dir())
 
 
+class DotNetTests(unittest.TestCase):
+    def test_dotnet_scanners_registered(self):
+        self.assertIn("DevSkim", sh.TOOLS)
+        self.assertIn("SecurityCodeScan", sh.TOOLS)
+        self.assertIn(".aspx", sh.EXTRA["devskim"][4])
+        self.assertIn(".aspx", sh.LANGS["csharp"])
+        ids = [x["id"] for x in sh.setup_info()["steps"]]
+        self.assertTrue({"devskim", "securityscan"} <= set(ids))
+        d = Path(tempfile.mkdtemp())
+        (d / "a.sarif").write_text(sarif("x", 5), "utf-8")
+        self.assertEqual(sh.PARSERS["DevSkim"](str(d / "a.sarif"), d)[0]["tool"], "DevSkim")
+
+
 class AikidoTests(unittest.TestCase):
     def test_parse_local_scanner_json_and_sarif(self):
         d = Path(tempfile.mkdtemp())
