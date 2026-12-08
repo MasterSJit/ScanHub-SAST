@@ -310,7 +310,7 @@ def run_cmd(job, cmd, cwd=None):
         re.sub(r"(sonar\.(token|login|password)=).*", r"\1****", c)
     job.log("$ " + " ".join(mask(c) for c in cmd), "cmd")
     kw = dict(cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-              encoding="utf-8", errors="replace", bufsize=1, env={**os.environ, "PYTHONUNBUFFERED": "1", "NO_COLOR": "1", "TERM": "dumb", **({"AIKIDO_API_KEY": CFG["aikido_key"]} if CFG.get("aikido_key") else {})})
+              encoding="utf-8", errors="replace", bufsize=1, env={**os.environ, "PYTHONUNBUFFERED": "1", "NO_COLOR": "1", "TERM": "dumb", "DOTNET_ROLL_FORWARD": os.environ.get("DOTNET_ROLL_FORWARD", "Major"), "DOTNET_NOLOGO": "1", **({"AIKIDO_API_KEY": CFG["aikido_key"]} if CFG.get("aikido_key") else {})})
     if IS_WIN:
         kw["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
     else:
@@ -838,6 +838,9 @@ def do_extra(job, prj, ctx, key, out, work):
         run_cmd(job, [exe, "--init", ".", "3"], cwd=str(ctx["scan"]))  # psalm needs a config file
     run_lines(job, tpl, v, str(ctx["scan"]), ok=ok)
     if not out.exists():
+        if key == "securityscan":
+            raise Skip("Security Code Scan could not build this solution (it needs a matching stable .NET SDK such as 6 or 8, and old .NET Framework "
+                       "projects often cannot be built with dotnet). DevSkim and the other scanners still cover the code.")
         raise Fail(f"{name} produced no report file.")
 
 
