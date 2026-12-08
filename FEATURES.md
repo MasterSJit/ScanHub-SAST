@@ -32,3 +32,5 @@
 - Secrets in snippets are masked by default (one button to show them).
 - Export: HTML (choose tool files and context lines), CSV (with code and fix), SARIF, JSON, triage JSON, print / PDF with every finding expanded.
 - "Regenerate report" rebuilds it from saved results without scanning again.
+
+- .NET support: DevSkim and Security Code Scan scanners for C#, VB and ASP.NET (.aspx, .cshtml, .razor), installed from Setup.

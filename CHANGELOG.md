@@ -14,6 +14,16 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.19.0] - 2026-12-08
+Scanner support for .NET: C#, VB, ASP.NET (.aspx .ascx .ashx .asmx .cshtml .razor).
+### Added
+- DevSkim (Microsoft) scanner - no build needed, reads .cs/.vb/.aspx/.cshtml/.razor and more; installed from Setup with `dotnet tool install`.
+- .NET Security Code Scan - taint analysis, runs when a buildable .sln/.csproj exists, otherwise skipped with a clear message.
+- Both appear in the Setup widget and the tool picker (suggested when C# is detected); `~/.dotnet/tools` is searched for them.
+- ASP.NET page types now count as C# for language detection (Semgrep and CodeQL packs).
+### Deploy notes
+Install the .NET SDK, then use Setup to install DevSkim / Security Code Scan.
+
 ## [0.18.2] - 2026-12-07
 The report's How-to-fix popup is no longer hidden behind the header.
 ### Fixed
