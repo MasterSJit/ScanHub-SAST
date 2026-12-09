@@ -2561,6 +2561,8 @@ input[type=checkbox],input[type=radio]{accent-color:var(--a1);width:15px;height:
 .drop{outline:2px dashed var(--a1);outline-offset:1px;background:var(--glow)}
 #ftool{display:flex;flex-wrap:wrap;gap:4px;margin-top:8px;padding:6px 0;align-items:center;position:sticky;top:-1px;z-index:3;background:var(--bg)}#ftool button{padding:3px 8px}#ftool button:disabled{opacity:.4;cursor:default}#ftool .fpath{flex-basis:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #list{min-height:60px}
+.lg{color:var(--mu,#94a3b8);font-size:11px;margin-left:6px}.inf{all:unset;cursor:pointer;margin-left:6px;width:16px;height:16px;line-height:16px;text-align:center;border-radius:50%;border:1px solid var(--line);font:italic 700 11px serif;color:var(--mu,#94a3b8)}.inf:hover{background:var(--line)}
+.lgp{grid-column:1/-1;flex-basis:100%;font-size:12px;border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin:4px 0;background:var(--glass)}
 .proj.on{border-color:var(--a1);box-shadow:0 0 0 3px var(--glow)}.proj.on::before{background:linear-gradient(var(--a1),var(--a2))}
 .proj small{display:block;color:var(--muted);font-size:12px;margin-top:1px}
 .proj{display:flex;align-items:center;gap:11px}.proj .meta{min-width:0;overflow:hidden;white-space:nowrap}.proj .nm{font-weight:560;overflow:hidden;text-overflow:ellipsis}
@@ -2700,6 +2702,14 @@ async function api(p,b){const r=await fetch(p,b===undefined?{}:{method:'POST',he
 let P=[],cur=null,es=null,n=0,follow=true,pending=null;
 const XT=['aikido','bandit','gosec','brakeman','spotbugs','psalm','phpstan','phpcs','devskim','securityscan'],ALLT=['semgrep','codeql','sonarqube','snyk','bearer',...XT],INSK={sonarqube:'sonar'};
 const REL={aikido:[],bandit:['python'],gosec:['go'],brakeman:['ruby'],spotbugs:['java-kotlin'],psalm:['php'],phpstan:['php'],phpcs:['php'],devskim:['csharp'],securityscan:['csharp']};
+const LT={semgrep:['Java','Kotlin','Scala','JavaScript','TypeScript','Python','Go','Ruby','PHP','C#','C / C++','Rust','Swift','Terraform','Docker / YAML'],
+  codeql:['Java / Kotlin','JavaScript / TypeScript','Python','Go','C / C++','C#','Ruby','Swift','Rust','GitHub Actions'],
+  sonarqube:['Java','Kotlin','Scala','JavaScript / TypeScript','Python','PHP','C#','VB.NET','C / C++','Go','Ruby','Swift','HTML / CSS','XML','Terraform','Docker'],
+  snyk:['Java','Kotlin','Scala','JavaScript / TypeScript','Python','Go','C#','PHP','Ruby','Swift / Obj-C','C / C++','Rust'],
+  bearer:['JavaScript / TypeScript','Java','Kotlin','Ruby','PHP','Python','Go'],
+  aikido:['JavaScript / TypeScript','Python','Java','Kotlin','Go','PHP','Ruby','C#','Swift','Rust','and more (cloud)'],
+  bandit:['Python'],gosec:['Go'],brakeman:['Ruby (Rails)'],spotbugs:['Java (bytecode)'],psalm:['PHP'],phpstan:['PHP'],phpcs:['PHP'],
+  devskim:['C#','VB.NET','Razor / ASPX','and many others (Java, JavaScript, Python, C / C++, Go ...)'],securityscan:['C#','VB.NET']};
 const STEPS=['prepare',...ALLT,'report'];
 
 const SC={get(){try{return JSON.parse(localStorage.getItem('sh-scroll')||'{}')}catch(e){return{}}},set(o){try{localStorage.setItem('sh-scroll',JSON.stringify(o))}catch(e){}}};
@@ -2818,9 +2828,12 @@ function show(id){
   drop.ondrop=e=>{e.preventDefault();drop.classList.remove('over');const fs=dropFiles(e.dataTransfer);fs.length&&upAll(p.snap.id,fs,drop)};
   const sp=h('textarea',{rows:Math.max(2,Math.min(6,(p.sources||[]).length+1)),spellcheck:'false',placeholder:'Sources, one file or folder path per line'});sp.value=(p.sources||(p.source?[p.source]:[])).join('\n');
   const SK='sh-sel-'+id;let saved=[];try{saved=JSON.parse(localStorage.getItem(SK)||'[]')}catch(e){}
+  const lang=k=>{const L=LT[k]||[];if(!L.length)return '';if(L.length===1)return h('small',{class:'lg',title:'Language this tool scans'},L[0]);
+    return h('button',{type:'button',class:'inf',title:'Languages: '+L.join(', '),onclick:e=>{e.preventDefault();e.stopPropagation();const x=document.getElementById('lgp');if(x){const same=x.dataset.k===k;x.remove();if(same)return}
+      const p=h('div',{id:'lgp',class:'lgp'},h('b',{},k+' supports'),h('div',{},L.join(', ')));p.dataset.k=k;e.currentTarget.parentNode.after(p)}},'i')};
   const cb=(k)=>{const a={type:'checkbox',id:'c_'+k,hidden:''};if(saved.includes(k))a.checked='';const inp=h('input',a);
     const lab=h('label',{class:'tool'+(a.checked===''?' on':''),id:'tl_'+k,title:k=='snyk'?'Snyk Code uploads the source code to Snyk\'s cloud':k=='aikido'?'Aikido uploads the source code to Aikido\'s cloud':'Click to select / unselect'},inp,h('span',{class:'tk'},'✓'),h('span',{class:'tn'},k),
-      (k=='snyk'||k=='aikido')?h('span',{class:'cloud'},'cloud'):'',h('small',{id:'cl_'+k,class:'ts'},''));
+      (k=='snyk'||k=='aikido')?h('span',{class:'cloud'},'cloud'):'',h('small',{id:'cl_'+k,class:'ts'},''),lang(k));
     inp.onchange=()=>{selSync(id)};setTimeout(()=>selSync(id),0);return lab};
   m.replaceChildren(
   h('section',{class:'card'},
