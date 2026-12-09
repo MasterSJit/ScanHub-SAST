@@ -155,6 +155,11 @@ class FolderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             sh.move_folder("Work", "Work/Clients/Inner")
 
+    def test_missing_folders_file_puts_projects_at_top(self):
+        sh.FOLDERS[:] = []  # folders.json deleted
+        sh.heal_folders()
+        self.assertEqual(sh.PROJECTS["b"]["folder"], "")
+
     def test_delete_folder_moves_content_up(self):
         sh.delete_folder("Clients")
         self.assertEqual(sh.PROJECTS["b"]["folder"], "Acme")

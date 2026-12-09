@@ -114,6 +114,16 @@ def add_folder(path):
     return "/".join(parts)
 
 
+def heal_folders():
+    """A project whose folder is not in folders.json (the file was deleted or edited) goes back to the top level."""
+    with LOCK:
+        bad = [p for p in PROJECTS.values() if p.get("folder") and p["folder"] not in FOLDERS]
+        for p in bad:
+            p["folder"] = ""
+    if bad:
+        save_projects()
+
+
 def in_folder(f, root):
     return f == root or f.startswith(root + "/")
 
@@ -2230,6 +2240,7 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/api/folders":
             return self.send(sorted(set(FOLDERS)))
         if u.path == "/api/projects":
+            heal_folders()
             return self.send([{**p, "snap": snapshot(i)} for i, p in PROJECTS.items()])
         if u.path == "/api/config":
             c = {k: v for k, v in CFG.items() if k not in ("sonar_token", "aikido_key")}
@@ -2350,8 +2361,10 @@ class H(BaseHTTPRequestHandler):
                 dest.mkdir(parents=True, exist_ok=True)
                 pid = uuid.uuid4().hex[:8]
                 with LOCK:
-                    PROJECTS[pid] = {"name": b["name"].strip()[:60], "dest": str(dest), "sources": [], "source": "", "created": time.strftime("%Y-%m-%d %H:%M")}
+                    PROJECTS[pid] = {"name": b["name"].strip()[:60], "dest": str(dest), "sources": [], "source": "", "created": time.strftime("%Y-%m-%d %H:%M"),
+                                    "folder": add_folder(b.get("folder", "")) if b.get("folder") else ""}
                 set_sources(PROJECTS[pid], split_paths(b.get("source", "")))
+                save_folders()
                 save_projects()
                 return self.send({"id": pid})
             if u.path == "/api/update/check":
@@ -2711,6 +2724,8 @@ async function dropOn(folder,e){e.preventDefault();e.stopPropagation();document.
   if(d.t==='p'){await api(d.copy||e.altKey?'/api/copy':'/api/move',{ids:[d.id],folder})}
   else if(d.t==='f'){if(d.id===folder||folder===d.id||folder.startsWith(d.id+'/'))return;const to=(folder?folder+'/':'')+baseOf(d.id);if(to!==d.id)await api('/api/folder',{op:'move',path:d.id,to})}
   if(folder){const c=FOLD();c.delete(folder);setFold(c)}load(true)}
+let _as=0;document.querySelector('aside').addEventListener('dragover',e=>{if(![...(e.dataTransfer.types||[])].includes('text/x-sh'))return;const a=e.currentTarget,r=a.getBoundingClientRect(),z=70;
+  const v=e.clientY<r.top+z?-(r.top+z-e.clientY):e.clientY>r.bottom-z?(e.clientY-(r.bottom-z)):0;if(v)a.scrollTop+=Math.max(-28,Math.min(28,v/2))},true);
 const dz=(el,folder)=>{el.ondragover=e=>{e.preventDefault();e.stopPropagation();el.classList.add('drop');e.dataTransfer.dropEffect=e.altKey?'copy':'move'};el.ondragleave=()=>el.classList.remove('drop');el.ondrop=e=>dropOn(folder,e);return el};
 function renderList(){const l=$('#list'),col=FOLD(),rows=[];
   const cnt=f=>P.filter(p=>(p.folder||'')===f||(p.folder||'').startsWith(f+'/')).length;
@@ -2975,7 +2990,7 @@ function openNew(){$('#nName').value='';$('#nDest').value='';$('#nPath').value='
 const nd=$('#nDrop');nd.onclick=()=>$('#nFile').click();$('#nFile').onchange=e=>setPending([...e.target.files]);
 nd.ondragover=e=>e.preventDefault();nd.ondrop=e=>{e.preventDefault();setPending(dropFiles(e.dataTransfer))};
 function setPending(fs){pending=fs.length?fs:null;nd.textContent=pending?'Selected: '+fs.map(f=>f.name).join(', '):'Drop files here or click';if(pending&&!$('#nName').value)$('#nName').value=fs[0].name.replace(/\.[^.]+$/,'')}
-async function createProject(){const d=await api('/api/project',{name:$('#nName').value,dest:$('#nDest').value,source:$('#nPath').value});dNew.close();
+async function createProject(){const d=await api('/api/project',{name:$('#nName').value,dest:$('#nDest').value,source:$('#nPath').value,folder:curF});dNew.close();if(curF){const c=FOLD();c.delete(curF);setFold(c)}
   await load(1);cur=d.id;if(pending)await upAll(d.id,pending,null);await load(1);show(d.id)}
 
 async function openSettings(){const c=await chips();sSem.value=c.semgrep;sCq.value=c.codeql;sSc.value=c.sonar_scanner;sJx.value=c.jadx;sCfg.value=c.semgrep_configs;sUrl.value=c.sonar_url;sTok.value='';tokSet.textContent=c.sonar_token_set?'(saved)':'(not set)';sAik.value='';aikSet.textContent=c.aikido_key_set?'(saved)':'(not set)';sAikP.value=c.aikido||'';sBuild.textContent=c.build;sUpd.value=c.update_url||'';sUpdAuto.checked=c.update_auto!=='0';sClean.checked=c.auto_clean!=='0';$('#sUpdMsg').textContent='';dSet.showModal()}
