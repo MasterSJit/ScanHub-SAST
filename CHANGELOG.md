@@ -14,6 +14,15 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.21.2] - 2026-12-09
+Folders: easier drag and drop on long lists, new projects land in the selected folder, missing folders.json is safe.
+### Changed
+- Dragging a project to the top or bottom edge of the sidebar scrolls the list, so a far-away folder can be reached.
+- A new project is created inside the selected folder (it was created at the top level).
+- If folders.json is deleted, projects whose folder is gone show at the top level instead of disappearing.
+### Deploy notes
+None
+
 ## [0.21.1] - 2026-12-08
 The HTML report lists every finding at once.
 ### Changed
