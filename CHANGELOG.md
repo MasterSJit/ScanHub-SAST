@@ -14,6 +14,13 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.22.0] - 2026-12-09
+Each scan tool shows the languages it supports.
+### Changed
+- Next to every tool name: a single language is written directly (Bandit: Python); tools with several languages get an i button that lists them.
+### Deploy notes
+None
+
 ## [0.21.2] - 2026-12-09
 Folders: easier drag and drop on long lists, new projects land in the selected folder, missing folders.json is safe.
 ### Changed
