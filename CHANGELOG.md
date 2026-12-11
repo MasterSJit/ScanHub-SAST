@@ -14,6 +14,13 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.22.2] - 2026-12-11
+Tooltip, i button and language labels now follow the light and dark theme.
+### Changed
+- The tool tooltip, the i button, the language label and the opened language box used colour names that do not exist in the app theme, so they were hard to read in light mode. They now use the theme colours.
+### Deploy notes
+None
+
 ## [0.22.1] - 2026-12-11
 The i button of each tool shows a floating tooltip on hover.
 ### Changed
