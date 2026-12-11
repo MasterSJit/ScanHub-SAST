@@ -14,6 +14,13 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.22.1] - 2026-12-11
+The i button of each tool shows a floating tooltip on hover.
+### Changed
+- Hovering (or focusing) the i button next to a tool shows a floating tooltip with the languages, above or below the button, with a small arrow.
+### Deploy notes
+None
+
 ## [0.22.0] - 2026-12-09
 Each scan tool shows the languages it supports.
 ### Changed
