@@ -14,6 +14,13 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.22.3] - 2026-12-15
+SpotBugs works when the project or folder name has a space.
+### Changed
+- SpotBugs failed with "No files to analyze could be opened" for a project such as "ippbwar12122026 v3": its launcher script does not quote paths with spaces. ScanHub now gives it space-free links and a temp report, then copies the report back.
+### Deploy notes
+None
+
 ## [0.22.2] - 2026-12-11
 Tooltip, i button and language labels now follow the light and dark theme.
 ### Changed

@@ -9,7 +9,7 @@ Run:  python scanhub.py        (opens http://127.0.0.1:8765)
       python scanhub.py --version
       python scanhub.py --no-install   (skip the first-run install of requirements.txt)
 """
-import base64, csv, hashlib, html, json, os, platform, re, shlex, shutil, signal, subprocess, sys, threading, time, uuid
+import base64, csv, hashlib, html, json, os, platform, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time, uuid
 import urllib.error, urllib.parse, urllib.request, webbrowser, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -957,7 +957,27 @@ def do_extra(job, prj, ctx, key, out, work):
     v = {key: exe, "dotnet": la[0], "fx": la[1], "dll": la[2], "scan": ctx["scan"], "out": out, "work": work, "bin": ctx["bin"] or ctx["scan"], "name": prj["name"], "proj": ctx.get("proj", ""), "sdk": ctx.get("sdk", "")}
     if key == "psalm" and not (Path(ctx["scan"]) / "psalm.xml").exists():
         run_cmd(job, [exe, "--init", ".", "3"], cwd=str(ctx["scan"]))  # psalm needs a config file
-    run_lines(job, tpl, v, str(ctx["scan"]), ok=ok)
+    stage = None
+    if key == "spotbugs" and (" " in str(out) or " " in v["bin"]):
+        # SpotBugs' launcher script does not quote its arguments: a path with a space (e.g. a project named "my app v3") makes it
+        # fail with "No files to analyze could be opened". Give it space-free paths (links to the class folders and a temp report).
+        stage = Path(tempfile.mkdtemp(prefix="shsb"))
+        links = []
+        for i, p in enumerate(x for x in str(v["bin"]).split(",") if x):
+            ln = stage / f"in{i}"
+            try:
+                ln.symlink_to(p, target_is_directory=Path(p).is_dir())
+            except OSError:
+                shutil.copytree(p, ln) if Path(p).is_dir() else shutil.copy2(p, ln)
+            links.append(str(ln))
+        v["bin"], v["out"] = ",".join(links), stage / "out.sarif"
+    try:
+        run_lines(job, tpl, v, str(ctx["scan"]), ok=ok)
+    finally:
+        if stage:
+            if (stage / "out.sarif").exists():
+                shutil.copy2(stage / "out.sarif", out)
+            shutil.rmtree(stage, ignore_errors=True)
     if not out.exists():
         if key == "securityscan":
             raise Skip("Security Code Scan could not build this solution (it needs a matching stable .NET SDK such as 6 or 8, and old .NET Framework "
