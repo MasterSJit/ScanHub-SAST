@@ -894,14 +894,19 @@ def has_ext(scan, exts):
 
 
 def ensure_tool(job, kind):
-    """Install a missing scanner first (the same way Setup does: Tools/<tool> or its Docker image), then carry on."""
-    if find_tool(kind):
+    """Install a missing scanner first (the same way Setup does: Tools/<tool> or its Docker image), then carry on.
+    Also says which copy runs: the Docker image or the Tools/ / system copy."""
+    v = find_tool(kind)
+    if any(isinstance(c, dict) and c.get("docker") for c in manifest_choices(kind)) and not docker_running():
+        job.log(f"{kind}: Docker is not running, so its Docker image is skipped" + ("." if v else " and no other copy was found."), "warn")
+    if v:
+        job.log(f"{kind}: using {tool_label(v)}")
         return
     sid = INSTALL_ID.get(kind, kind)
     if sid not in PORTABLE:
         raise Skip(f"{kind} is not installed and cannot be installed automatically; install it yourself.")
     job.log(f"{kind} is not installed - installing it first ...", "warn")
-    mode = "docker" if CFG.get("sonar_mode") == "docker" and shutil.which("docker") else "direct"
+    mode = "docker" if CFG.get("sonar_mode") == "docker" and docker_running() else "direct"
     try:
         install_tool(job, sid, mode)
     except Skip:
@@ -1782,21 +1787,58 @@ def set_manifest(key, val):
             m.pop(key, None)
         else:
             m[key] = val
+            if key not in ("java", "dotnet"):  # keep the Docker copy and the Tools/ copy apart, so each stays usable
+                m[key + ("@docker" if isinstance(val, dict) and val.get("docker") else "@tools")] = val
         TOOLS_DIR.mkdir(parents=True, exist_ok=True)
         TOOLS_MANIFEST.write_text(json.dumps(m, indent=1), "utf-8")
 
 
-def from_manifest(kind):
-    """Tool recorded by Setup: a path, or 'tool:{json}' for a Docker image / an interpreter + script (run_cmd expands it)."""
-    v = manifest().get(kind)
+_DOCKER_UP = {"t": 0.0, "up": False}
+
+
+def docker_running():
+    """True when the Docker engine answers (not just when the docker command exists). Cached 30 s: find_tool runs often."""
+    if time.time() - _DOCKER_UP["t"] < 30:
+        return _DOCKER_UP["up"]
+    dk, up = shutil.which("docker"), False
+    if dk:
+        try:
+            up = subprocess.run([dk, "info", "--format", "{{.ServerVersion}}"], capture_output=True, text=True, timeout=5).returncode == 0
+        except Exception:
+            up = False
+    _DOCKER_UP.update(t=time.time(), up=up)
+    return up
+
+
+def _manifest_value(v):
+    """'tool:{json}' / path for one tools.json entry, or None when it cannot run now."""
     if isinstance(v, str):
         return v if Path(v).exists() else None
     if isinstance(v, dict):
-        if v.get("docker") and not shutil.which("docker"):
+        if v.get("docker") and not docker_running():
             return None
         if v.get("argv") and not v.get("docker") and not all(Path(a).exists() or shutil.which(a) for a in v["argv"][:2]):
             return None
         return "tool:" + json.dumps(v)
+    return None
+
+
+def manifest_choices(kind):
+    """Entries recorded for a tool, best first: the Docker image first (used only while Docker is running), then the Tools/ copy."""
+    m, out = manifest(), []
+    for v in (m.get(kind + "@docker"), m.get(kind + "@tools"), m.get(kind)):
+        if v and v not in out:
+            out.append(v)
+    return sorted(out, key=lambda v: not (isinstance(v, dict) and bool(v.get("docker"))))
+
+
+def from_manifest(kind):
+    """Tool recorded by Setup: a path, or 'tool:{json}' for a Docker image / an interpreter + script (run_cmd expands it).
+    When a tool has both a Docker image and a Tools/ copy, the one that can run now is used (Docker only when the engine is up)."""
+    for v in manifest_choices(kind):
+        r = _manifest_value(v)
+        if r:
+            return r
     return None
 
 

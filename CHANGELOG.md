@@ -14,6 +14,16 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.25.0] - 2026-12-17
+A tool can have both a Docker image and a Tools/ copy; each scan uses the one that can run now. Details: [docs/changes/0.25.0.md](docs/changes/0.25.0.md)
+### Added
+- `Tools/tools.json` keeps a tool's Docker entry and its Tools/ entry side by side, instead of the last install replacing the other.
+- The scan log says which copy of each tool runs (Docker image or path), and warns when a Docker image is skipped because Docker is not running.
+### Changed
+- When a tool has a Docker image and Docker is actually running (the engine answers, not just the `docker` command exists), the image is used, whatever the setup mode; otherwise the Tools/ copy, then the system copy.
+### Deploy notes
+None. Existing tools.json files keep working; the side-by-side entries appear the next time a tool is installed.
+
 ## [0.24.1] - 2026-12-17
 The GitHub build now runs: its test step no longer sets a flag that one test does not expect.
 ### Fixed
