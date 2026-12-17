@@ -14,6 +14,13 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.24.1] - 2026-12-17
+The GitHub build now runs: its test step no longer sets a flag that one test does not expect.
+### Fixed
+- The "latest build" workflow set SCANHUB_NO_INSTALL, which made the first-run install test fail, so no release was built.
+### Deploy notes
+None
+
 ## [0.24.0] - 2026-12-17
 Self-update from GitHub: every push builds latest.zip, and the Update button installs it and restarts. Details: [docs/changes/0.24.0.md](docs/changes/0.24.0.md)
 ### Added
