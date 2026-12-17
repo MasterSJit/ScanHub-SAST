@@ -21,7 +21,7 @@ ScanHub itself needs only Python 3. `requirements.txt` lists optional scanner pa
 
 ## First time
 
-0. A Setup dialog opens on first run (also the Setup button): it detects Mac / Windows / Linux, asks whether SonarQube should run in Docker or be installed directly, installs what is missing and starts SonarQube. Commands that need admin rights, and tools without a package-manager install on Windows/Linux, are shown as links for you to do yourself. Still needed by hand: a SonarQube token (SonarQube: avatar > My Account > Security > Generate token, then Settings in ScanHub).
+0. A Setup dialog opens on first run (also the Setup button). Pick a mode card: **Direct install** downloads every tool into the `Tools/` folder next to `scanhub.py` (Java 21 and the .NET SDK too when a tool needs them, checksums checked where the tool publishes one), **Docker** pulls the official image for the tools that have one and puts the rest in `Tools/`, or **I run SonarQube myself**. All missing tools are ticked; untick what you do not want. Open "Languages" under CodeQL query packs to pick which of the 10 packs to download. `Tools/tools.json` records where each tool is, so nothing has to be on PATH; the "Tool paths" window (opens after a run) lists them and can copy a PATH line. A tool missing at scan time is installed then. Still needed by hand: Docker Desktop (admin rights) and a SonarQube token (SonarQube: avatar > My Account > Security > Generate token, then Settings in ScanHub).
 
 1. Settings: set the SonarQube URL and token. Tool paths are found automatically; set them only if a chip at the top shows red.
 2. New project: name, reports folder, then drop a WAR / JAR / EAR / APK / ZIP (or type a file/folder path).

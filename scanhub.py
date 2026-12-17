@@ -206,7 +206,10 @@ def find_tool(kind):
         cp = (CFG.get("aikido") or "").strip()
         if cp and Path(cp).is_file():
             return cp
+    m = from_manifest(kind)  # installed by Setup into Tools/ (or a Docker image)
     if kind in MORE_TOOLS:
+        if m:
+            return m
         for n in MORE_TOOLS[kind]:
             w = shutil.which(n) or next((str(d / x) for d in EXTRA_BIN_DIRS() for x in (n, n + ".exe", n + ".bat") if (d / x).is_file()), None)
             if w:
@@ -216,6 +219,8 @@ def find_tool(kind):
     p = (CFG.get(key) or "").strip()
     if p and Path(p).is_file():
         return p
+    if m:
+        return m
     names = {"semgrep": ["semgrep"], "codeql": ["codeql"],
              "sonar": ["sonar-scanner", "sonar-scanner.bat"], "jadx": ["jadx", "jadx.bat"], "snyk": ["snyk", "snyk.cmd"], "bearer": ["bearer", "bearer.exe"]}[kind]
     for n in names:
@@ -398,12 +403,13 @@ def kill_tree(p, force=False):
 
 
 def run_cmd(job, cmd, cwd=None):
+    cmd, xenv = expand_cmd(cmd, cwd)  # Docker image / interpreter + script recorded by Setup
     tok = CFG.get("sonar_token") or None
     mask = lambda c: re.sub(r"(sonar\.(token|login|password)=).*", r"\1****", c).replace(tok, "****") if tok else \
         re.sub(r"(sonar\.(token|login|password)=).*", r"\1****", c)
     job.log("$ " + " ".join(mask(c) for c in cmd), "cmd")
     kw = dict(cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-              encoding="utf-8", errors="replace", bufsize=1, env={**os.environ, "PYTHONUNBUFFERED": "1", "NO_COLOR": "1", "TERM": "dumb", "DOTNET_ROLL_FORWARD": os.environ.get("DOTNET_ROLL_FORWARD", "Major"), "DOTNET_NOLOGO": "1", **({"AIKIDO_API_KEY": CFG["aikido_key"]} if CFG.get("aikido_key") else {})})
+              encoding="utf-8", errors="replace", bufsize=1, env={**os.environ, "PYTHONUNBUFFERED": "1", "NO_COLOR": "1", "TERM": "dumb", "DOTNET_ROLL_FORWARD": os.environ.get("DOTNET_ROLL_FORWARD", "Major"), "DOTNET_NOLOGO": "1", **({"AIKIDO_API_KEY": CFG["aikido_key"]} if CFG.get("aikido_key") else {}), **tool_env(), **xenv})
     if IS_WIN:
         kw["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
     else:
@@ -537,6 +543,13 @@ def prepare_one(job, src, ext, scan, work, stem, ctx, bins):
         job.log(f"{src.name}: no compiled classes found; only text files (JSP, XML, JS ...) will be scanned", "warn")
     if jin:
         jx = find_tool("jadx")
+        if not jx:
+            try:
+                job.log("jadx is not installed - downloading it into Tools/jadx first ...", "warn")
+                install_tool(job, "jadx")
+                jx = find_tool("jadx")
+            except Exception as e:
+                job.log(f"Could not install jadx: {e}", "warn")
         if not jx:
             if suf == ".apk":
                 raise Fail("jadx not found. Install jadx (brew install jadx) or set its path in Settings.")
@@ -873,24 +886,27 @@ def has_ext(scan, exts):
 
 
 def ensure_tool(job, kind):
-    """Install a missing scanner first (using the same command the Setup widget shows), then carry on."""
+    """Install a missing scanner first (the same way Setup does: Tools/<tool> or its Docker image), then carry on."""
     if find_tool(kind):
         return
     sid = INSTALL_ID.get(kind, kind)
-    st = next((x for x in setup_info()["steps"] if x["id"] == sid), None)
-    if not st or not st["cmd"]:
-        raise Skip(f"{kind} is not installed and cannot be installed automatically: {(st or {}).get('manual') or 'install it yourself'}")
+    if sid not in PORTABLE:
+        raise Skip(f"{kind} is not installed and cannot be installed automatically; install it yourself.")
     job.log(f"{kind} is not installed - installing it first ...", "warn")
-    for c in (st["cmd"] if isinstance(st["cmd"][0], list) else [st["cmd"]]):
-        if run_cmd(job, c):
-            raise Skip(f"Installing {kind} failed (see above); install it from Setup or by hand.")
+    mode = "docker" if CFG.get("sonar_mode") == "docker" and shutil.which("docker") else "direct"
+    try:
+        install_tool(job, sid, mode)
+    except Skip:
+        raise
+    except Exception as e:
+        raise Skip(f"Installing {kind} failed: {e} Install it from Setup or by hand.")
     if not find_tool(kind):
-        raise Skip(f"{kind} was installed but is not on PATH yet; restart ScanHub or set its path.")
+        raise Skip(f"{kind} was installed but cannot be found; open Setup > Tool paths.")
 
 
 def dotnet_sdk():
     """Folder of the newest installed .NET SDK (Security Code Scan needs it to find MSBuild), or ''."""
-    dn = shutil.which("dotnet") or next((str(p / "dotnet") for p in (Path.home() / ".dotnet", Path("/usr/local/share/dotnet"), Path("/usr/share/dotnet"),
+    dn = shutil.which("dotnet") or (tools_dotnet() and str(Path(tools_dotnet(), "dotnet" + EXE))) or next((str(p / "dotnet") for p in (Path.home() / ".dotnet", Path("/usr/local/share/dotnet"), Path("/usr/share/dotnet"),
                                                                       Path("/opt/homebrew/opt/dotnet/libexec"), Path("C:/Program Files/dotnet")) if (p / "dotnet").exists()), "")
     if not dn:
         return ""
@@ -908,7 +924,7 @@ def dotnet_sdk():
 
 
 def dotnet_exe():
-    return shutil.which("dotnet") or next((str(p / "dotnet") for p in (Path.home() / ".dotnet", Path("/usr/local/share/dotnet"), Path("/usr/share/dotnet"),
+    return shutil.which("dotnet") or (tools_dotnet() and str(Path(tools_dotnet(), "dotnet" + EXE))) or next((str(p / "dotnet") for p in (Path.home() / ".dotnet", Path("/usr/local/share/dotnet"), Path("/usr/share/dotnet"),
                                                                        Path("/opt/homebrew/opt/dotnet/libexec"), Path("C:/Program Files/dotnet")) if (p / "dotnet").exists()), "")
 
 
@@ -916,7 +932,8 @@ def scs_launch(sdk):
     """Security Code Scan targets .NET 6 and breaks when a newer SDK is used with that runtime, so start it on the runtime that matches the SDK:
     'dotnet exec --fx-version <runtime> security-scan.dll'. Returns (dotnet, fx_version, dll) or None."""
     dn = dotnet_exe()
-    dlls = sorted(Path.home().glob(".dotnet/tools/.store/security-scan/*/security-scan/*/tools/net*/any/security-scan.dll"), key=lambda p: (p.parent.parent.name, p.as_posix()))
+    dlls = sorted([*Path.home().glob(".dotnet/tools/.store/security-scan/*/security-scan/*/tools/net*/any/security-scan.dll"),
+                   *TOOLS_DIR.glob("securityscan/.store/security-scan/*/security-scan/*/tools/net*/any/security-scan.dll")], key=lambda p: (p.parent.parent.name, p.as_posix()))
     major = Path(sdk).name.split(".")[0] if sdk else ""
     if not (dn and dlls and major):
         return None
@@ -1723,6 +1740,536 @@ def snapshot(pid):
     return {"id": pid, "running": job.running, "steps": job.steps, "files": fl, "sonar_link": job.sonar_link}
 
 
+# ───────────────────────── tool installs: portable downloads into Tools/<tool>, or Docker images ─────────────────────────
+# Direct install puts every tool in its own folder next to scanhub.py (Tools/codeql, Tools/jadx, ...), on macOS, Linux and Windows.
+# Docker mode pulls the official image where one exists; tools without an official image are downloaded into Tools/ the same way.
+# Tools/tools.json remembers what was installed, and find_tool() reads it, so nothing has to be on PATH.
+TOOLS_DIR = Path(os.environ.get("SCANHUB_TOOLS") or (HERE / "Tools"))
+TOOLS_MANIFEST = TOOLS_DIR / "tools.json"
+MACH = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x64"
+EXE = ".exe" if IS_WIN else ""
+STEP_KIND = {"sonar-scanner": "sonar"}  # setup step id -> find_tool kind (all others are the same)
+DOCKER_IMG = {  # official images; "argv" = words after the image name, "env" = variables passed in
+    "semgrep": {"docker": "semgrep/semgrep", "argv": ["semgrep"]},
+    "sonar": {"docker": "sonarsource/sonar-scanner-cli", "env": ["SONAR_USER_HOME=/tmp/.sonar"]},
+    "snyk": {"docker": "snyk/snyk:linux", "argv": ["snyk"], "env": ["SNYK_TOKEN"]},
+    "bearer": {"docker": "bearer/bearer"},
+    "gosec": {"docker": "securego/gosec"},
+    "brakeman": {"docker": "presidentbeef/brakeman"},
+    "phpstan": {"docker": "ghcr.io/phpstan/phpstan"},
+    "aikido": {"docker": "aikidosecurity/local-scanner", "env": ["AIKIDO_API_KEY"], **({"platform": "linux/amd64"} if MACH == "arm64" else {})},
+}
+PHP_IMG = "php:8.3-cli"
+
+
+def manifest():
+    m = jload(TOOLS_MANIFEST, {})
+    return m if isinstance(m, dict) else {}
+
+
+def set_manifest(key, val):
+    with LOCK:
+        m = manifest()
+        if val is None:
+            m.pop(key, None)
+        else:
+            m[key] = val
+        TOOLS_DIR.mkdir(parents=True, exist_ok=True)
+        TOOLS_MANIFEST.write_text(json.dumps(m, indent=1), "utf-8")
+
+
+def from_manifest(kind):
+    """Tool recorded by Setup: a path, or 'tool:{json}' for a Docker image / an interpreter + script (run_cmd expands it)."""
+    v = manifest().get(kind)
+    if isinstance(v, str):
+        return v if Path(v).exists() else None
+    if isinstance(v, dict):
+        if v.get("docker") and not shutil.which("docker"):
+            return None
+        if v.get("argv") and not v.get("docker") and not all(Path(a).exists() or shutil.which(a) for a in v["argv"][:2]):
+            return None
+        return "tool:" + json.dumps(v)
+    return None
+
+
+def tool_label(v):
+    """Readable form of a find_tool() value."""
+    if v and v.startswith("tool:"):
+        d = json.loads(v[5:])
+        return ("docker image " + d["docker"]) if d.get("docker") else " ".join(d.get("argv", []))
+    return v or ""
+
+
+def java_home():
+    h = manifest().get("java")
+    return h if isinstance(h, str) and Path(h, "bin", "java" + EXE).is_file() else None
+
+
+def tools_dotnet():
+    d = manifest().get("dotnet")
+    return d if isinstance(d, str) and Path(d, "dotnet" + EXE).is_file() else None
+
+
+def tool_env():
+    """Environment for every tool run: the Java / .NET that Setup downloaded into Tools/, plus the Snyk token for its Docker image."""
+    e, path = {}, os.environ.get("PATH", "")
+    jh = java_home()
+    if jh:
+        e.update(JAVA_HOME=jh, SONAR_JAVA_PATH=str(Path(jh, "bin", "java" + EXE)))
+        path = str(Path(jh, "bin")) + os.pathsep + path
+    dn = tools_dotnet()
+    if dn:
+        e["DOTNET_ROOT"] = dn
+        path = dn + os.pathsep + path
+    e["PATH"] = path
+    if not os.environ.get("SNYK_TOKEN"):
+        try:
+            tok = json.loads((Path.home() / ".config/configstore/snyk.json").read_text("utf-8")).get("api")
+            if tok:
+                e["SNYK_TOKEN"] = tok
+        except Exception:
+            pass
+    return e
+
+
+def docker_cmd(d, args, cwd):
+    """Turn a tool call into 'docker run': every folder named in the arguments is mounted at the same path
+    (on Windows C:\\x becomes /c/x), so the tool reads the sources and writes its report as if it ran here."""
+    dk = shutil.which("docker") or "docker"
+
+    def cpath(p):
+        if not IS_WIN:
+            return p
+        p = p.replace("\\", "/")
+        m = re.match(r"^([A-Za-z]):/(.*)", p)
+        return f"/{m.group(1).lower()}/{m.group(2)}" if m else p
+
+    mounts = set()
+
+    def visit(piece):
+        if not piece or not (piece.startswith("/") or re.match(r"^[A-Za-z]:[\\/]", piece)):
+            return piece
+        q = Path(piece)
+        while not q.exists() and q != q.parent:
+            q = q.parent
+        if q.is_file():
+            q = q.parent
+        if q != Path(q.anchor):  # never mount a whole drive
+            mounts.add(str(q))
+        return cpath(piece)
+
+    def conv(t):
+        pre, sep, val = t.partition("=") if (t.startswith("-") and "=" in t) else ("", "", t)
+        val = ",".join(visit(x) for x in val.split(","))
+        val = re.sub(r"//(localhost|127\.0\.0\.1)(?=[:/]|$)", "//host.docker.internal", val)  # the host, seen from inside the container
+        return pre + sep + val
+
+    inner = [conv(a) for a in d.get("argv", [])]
+    out = [conv(str(t)) for t in args]
+    if cwd:
+        mounts.add(str(Path(cwd)))
+    ms = sorted(mounts, key=len)
+    keep = [m for i, m in enumerate(ms) if not any(m == k or m.startswith(k.rstrip("/\\") + os.sep) for k in ms[:i])]
+    c = [dk, "run", "--rm", "-i", "--add-host=host.docker.internal:host-gateway"]
+    if d.get("platform"):
+        c += ["--platform", d["platform"]]
+    if OSNAME == "linux":  # files written by the container belong to you, not root
+        c += ["--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp"]
+    for m in keep:
+        c += ["-v", f"{m}:{cpath(m)}"]
+    if cwd:
+        c += ["-w", cpath(str(cwd))]
+    for e in d.get("env", []):
+        c += ["-e", e]
+    return c + [d["docker"]] + inner + out
+
+
+def expand_cmd(cmd, cwd):
+    """('tool:{json}', args...) -> the real command line and extra environment."""
+    c0 = str(cmd[0])
+    if not c0.startswith("tool:"):
+        return [str(c) for c in cmd], {}
+    d = json.loads(c0[5:])
+    if d.get("docker"):
+        return docker_cmd(d, list(cmd[1:]), cwd), {}
+    return list(d.get("argv", [])) + [str(c) for c in cmd[1:]], dict(d.get("env") or {})
+
+
+# ---- download helpers ----
+def http_open(url, timeout=60):
+    return urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "ScanHub", "Accept": "*/*"}), timeout=timeout)
+
+
+def http_json(url):
+    with http_open(url, 30) as r:
+        return json.loads(r.read().decode())
+
+
+def gh_release(repo):
+    try:
+        return http_json(f"https://api.github.com/repos/{repo}/releases/latest")
+    except urllib.error.HTTPError as e:
+        raise Fail(f"GitHub did not answer for {repo} (HTTP {e.code}{', rate limit - try again in an hour' if e.code == 403 else ''})")
+
+
+def gh_asset(rel, pattern):
+    a = next((a for a in rel.get("assets", []) if re.fullmatch(pattern, a["name"])), None)
+    if not a:
+        raise Fail(f"No download matching {pattern} in release {rel.get('tag_name')}")
+    return a
+
+
+def gh_checksum(rel, asset_name):
+    """sha256 from the release's checksum file, if it has one."""
+    for a in rel.get("assets", []):
+        n = a["name"].lower()
+        if n in (asset_name.lower() + ".checksum.txt", asset_name.lower() + ".sha256") or n.endswith("checksums.txt"):
+            try:
+                with http_open(a["browser_download_url"], 30) as r:
+                    txt = r.read().decode("utf-8", "replace")
+            except Exception:
+                return None
+            for ln in txt.splitlines():
+                m = re.match(r"\s*([0-9a-fA-F]{64})\s+\*?(\S+)?", ln)
+                if m and (not m.group(2) or m.group(2).endswith(asset_name)):
+                    return m.group(1).lower()
+    return None
+
+
+def download(job, url, dest, sha256=None, label=""):
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    job.log(f"Downloading {label or Path(urllib.parse.urlparse(url).path).name} from {urllib.parse.urlparse(url).netloc} ...")
+    sha, last, got = hashlib.sha256(), -10, 0
+    with http_open(url, 120) as r, open(dest, "wb") as fh:
+        total = int(r.headers.get("Content-Length") or 0)
+        while True:
+            if job.cancel:
+                raise Fail("Cancelled")
+            b = r.read(1 << 20)
+            if not b:
+                break
+            fh.write(b)
+            sha.update(b)
+            got += len(b)
+            if total and got * 100 // total >= last + 10:
+                last = got * 100 // total
+                job.log(f"  {last}% ({got // 1048576} of {total // 1048576} MB)")
+    if sha256:
+        if sha.hexdigest() != sha256.lower():
+            dest.unlink(missing_ok=True)
+            raise Fail("Checksum of the download does not match. Nothing was installed; try again.")
+        job.log("  checksum OK")
+    return dest
+
+
+def unpack(job, arc, into):
+    job.log(f"Unpacking {arc.name} ...")
+    into.mkdir(parents=True, exist_ok=True)
+    n = arc.name.lower()
+    if n.endswith(".zip"):
+        with zipfile.ZipFile(arc) as z:
+            z.extractall(into)
+            for i in z.infolist():
+                mode = (i.external_attr >> 16) & 0o777
+                if mode and not i.is_dir():
+                    os.chmod(into / i.filename, mode)
+    elif n.endswith((".tar.gz", ".tgz")):
+        import tarfile
+        with tarfile.open(arc) as t:
+            root = into.resolve()
+            for m in t.getmembers():  # refuse paths that leave the folder
+                if not (root / m.name).resolve().is_relative_to(root):
+                    raise Fail(f"Unsafe path in archive: {m.name}")
+            try:
+                t.extractall(into, filter="tar")
+            except TypeError:
+                t.extractall(into)
+    else:
+        raise Fail(f"Unknown archive type: {arc.name}")
+    arc.unlink(missing_ok=True)
+
+
+def staging(name):
+    """Install into Tools/<name>.new and swap it in at the end, so a failed download never breaks a working tool."""
+    tmp = TOOLS_DIR / f"{name}.new"
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True)
+    return tmp
+
+
+def swap_in(tmp, name):
+    d = TOOLS_DIR / name
+    shutil.rmtree(d, ignore_errors=True)
+    tmp.rename(d)
+    return d
+
+
+def first(d, *globs):
+    for g in globs:
+        for p in sorted(Path(d).glob(g)):
+            if p.is_file():
+                if not IS_WIN:
+                    os.chmod(p, p.stat().st_mode | 0o755)
+                return str(p)
+    raise Fail(f"The download has no {globs[0]} in {d}")
+
+
+# ---- runtimes the tools need ----
+def ensure_java(job, need=17):
+    jm = java_major()
+    if jm and jm >= need:
+        return
+    job.log(f"Java {need}+ is needed (found: {jm or 'none'}): downloading a JDK into {TOOLS_DIR / 'java'} ...", "warn")
+    install_java(job)
+
+
+def install_java(job):
+    osn = {"mac": "mac", "linux": "linux", "windows": "windows"}[OSNAME]
+    info = http_json(f"https://api.adoptium.net/v3/assets/latest/21/hotspot?os={osn}&architecture={'aarch64' if MACH == 'arm64' else 'x64'}&image_type=jdk")
+    pkg = info[0]["binary"]["package"]
+    tmp = staging("java")
+    unpack(job, download(job, pkg["link"], tmp / pkg["name"], pkg.get("checksum"), "Eclipse Temurin JDK 21"), tmp)
+    d = swap_in(tmp, "java")
+    top = next(p for p in d.iterdir() if p.is_dir())
+    home = top / "Contents" / "Home" if (top / "Contents" / "Home").is_dir() else top
+    set_manifest("java", str(home))
+    job.log(f"JDK ready: {home}")
+    return str(home)
+
+
+def ensure_dotnet(job):
+    """A .NET SDK for the dotnet tools: the installed one, or SDK 8 (LTS) downloaded into Tools/dotnet with Microsoft's dotnet-install script."""
+    if dotnet_exe() and dotnet_sdk():
+        return dotnet_exe()
+    return install_dotnet(job)
+
+
+def install_dotnet(job):
+    d = TOOLS_DIR / "dotnet"
+    d.mkdir(parents=True, exist_ok=True)
+    if IS_WIN:
+        sc = download(job, "https://dot.net/v1/dotnet-install.ps1", TOOLS_DIR / "dotnet-install.ps1", label="dotnet-install.ps1 (Microsoft)")
+        cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(sc), "-Channel", "8.0", "-InstallDir", str(d)]
+    else:
+        sc = download(job, "https://dot.net/v1/dotnet-install.sh", TOOLS_DIR / "dotnet-install.sh", label="dotnet-install.sh (Microsoft)")
+        os.chmod(sc, 0o755)
+        cmd = ["bash", str(sc), "--channel", "8.0", "--install-dir", str(d), "--no-path"]
+    if run_cmd(job, cmd):
+        raise Fail("The .NET SDK download failed (see above).")
+    sc.unlink(missing_ok=True)
+    set_manifest("dotnet", str(d))
+    return str(d / ("dotnet" + EXE))
+
+
+def venv_tool(job, name, pkg, exe):
+    """Python tools get their own virtual environment in Tools/<name>, made with the Python that runs ScanHub."""
+    d = TOOLS_DIR / name
+    shutil.rmtree(d, ignore_errors=True)
+    if run_cmd(job, [sys.executable, "-m", "venv", str(d)]):
+        raise Fail("Could not create a Python virtual environment (on Debian/Ubuntu: sudo apt install python3-venv).")
+    py = d / ("Scripts/python.exe" if IS_WIN else "bin/python")
+    run_cmd(job, [str(py), "-m", "pip", "install", "-q", "--upgrade", "pip"])
+    if run_cmd(job, [str(py), "-m", "pip", "install", pkg]):
+        raise Fail(f"pip could not install {pkg}")
+    return str(d / ("Scripts" if IS_WIN else "bin") / (exe + EXE))
+
+
+def phar_tool(job, name, repo, asset):
+    rel = gh_release(repo)
+    a = gh_asset(rel, asset)
+    tmp = staging(name)
+    download(job, a["browser_download_url"], tmp / a["name"], gh_checksum(rel, a["name"]), f"{name} {rel['tag_name']}")
+    return str(swap_in(tmp, name) / a["name"])
+
+
+def gh_archive_tool(job, name, repo, pattern, bins, java=False):
+    if java:
+        ensure_java(job, 11)
+    rel = gh_release(repo)
+    a = gh_asset(rel, pattern)
+    tmp = staging(name)
+    unpack(job, download(job, a["browser_download_url"], tmp / a["name"], gh_checksum(rel, a["name"]), f"{name} {rel['tag_name']}"), tmp)
+    return first(swap_in(tmp, name), *bins)
+
+
+# ---- one installer per setup step: returns what find_tool() should use (a path, or a dict for interpreter / Docker) ----
+def inst_codeql(job):
+    asset = {"mac": "codeql-bundle-osx64.tar.gz", "windows": "codeql-bundle-win64.tar.gz",
+             "linux": "codeql-bundle-linux-arm64.tar.gz" if MACH == "arm64" else "codeql-bundle-linux64.tar.gz"}[OSNAME]
+    job.log("The CodeQL bundle is big (0.7-1.2 GB) but already contains the standard query packs for every language.")
+    return gh_archive_tool(job, "codeql", "github/codeql-action", re.escape(asset), ["codeql/codeql" + EXE])
+
+
+def inst_sonar_scanner(job):
+    v = gh_release("SonarSource/sonar-scanner-cli")["tag_name"]
+    plat = {"mac": f"macosx-{'aarch64' if MACH == 'arm64' else 'x64'}", "linux": f"linux-{'aarch64' if MACH == 'arm64' else 'x64'}", "windows": "windows-x64"}[OSNAME]
+    url = f"https://binaries.sonarsource.com/Distribution/sonar-scanner-cli/sonar-scanner-cli-{v}-{plat}.zip"
+    with http_open(url + ".sha256", 30) as r:
+        want = r.read().decode().split()[0]
+    tmp = staging("sonar-scanner")
+    unpack(job, download(job, url, tmp / "sonar-scanner.zip", want, f"sonar-scanner {v} (with its own Java)"), tmp)
+    return first(swap_in(tmp, "sonar-scanner"), "*/bin/sonar-scanner" + (".bat" if IS_WIN else ""))
+
+
+def inst_snyk(job):
+    f = {"mac": "snyk-macos-arm64" if MACH == "arm64" else "snyk-macos", "linux": "snyk-linux-arm64" if MACH == "arm64" else "snyk-linux",
+         "windows": "snyk-win.exe"}[OSNAME]
+    url = "https://static.snyk.io/cli/latest/" + f
+    with http_open(url + ".sha256", 30) as r:
+        want = r.read().decode().split()[0]
+    tmp = staging("snyk")
+    download(job, url, tmp / ("snyk" + EXE), want, "Snyk CLI")
+    p = swap_in(tmp, "snyk") / ("snyk" + EXE)
+    os.chmod(p, 0o755)
+    job.log("Snyk needs a login once: run  " + str(p) + " auth  in a terminal (it opens your browser).", "warn")
+    return str(p)
+
+
+def inst_bearer(job):
+    if IS_WIN:
+        raise Skip("Bearer has no Windows build. Choose Docker in Setup to run it in a container.")
+    return gh_archive_tool(job, "bearer", "Bearer/bearer", rf"bearer_[\d.]+_{'darwin' if OSNAME == 'mac' else 'linux'}_{'arm64' if MACH == 'arm64' else 'amd64'}\.tar\.gz", ["bearer"])
+
+
+def inst_gosec(job):
+    osn = {"mac": "darwin", "linux": "linux", "windows": "windows"}[OSNAME]
+    return gh_archive_tool(job, "gosec", "securego/gosec", rf"gosec_[\d.]+_{osn}_{'arm64' if MACH == 'arm64' else 'amd64'}\.tar\.gz", ["gosec" + EXE])
+
+
+def php_or_docker(job, name, phar):
+    php = shutil.which("php")
+    if php:
+        return {"argv": [php, phar]}
+    if shutil.which("docker"):
+        job.log(f"PHP is not installed here: {name} will run with PHP from the official Docker image {PHP_IMG}.", "warn")
+        run_cmd(job, [shutil.which("docker"), "pull", PHP_IMG])
+        return {"docker": PHP_IMG, "argv": ["php", phar]}
+    raise Fail(f"{name} is downloaded to {phar} but needs PHP 8+ to run. Install PHP (https://www.php.net/downloads), or Docker, then run Setup again.")
+
+
+def inst_brakeman(job):
+    gem = shutil.which("gem")
+    if not gem:
+        if shutil.which("docker"):
+            return docker_pull(job, "brakeman")
+        raise Fail("Brakeman needs Ruby (https://www.ruby-lang.org/en/downloads/) or Docker. Install one, then run Setup again.")
+    d = TOOLS_DIR / "brakeman"
+    shutil.rmtree(d, ignore_errors=True)
+    if run_cmd(job, [gem, "install", "brakeman", "--no-document", "--install-dir", str(d), "--bindir", str(d / "bin")]):
+        raise Fail("gem install brakeman failed")
+    return {"argv": [first(d, "bin/brakeman.bat" if IS_WIN else "bin/brakeman")], "env": {"GEM_HOME": str(d), "GEM_PATH": str(d)}}
+
+
+def inst_dotnet_tool(job, name, pkg, exe):
+    dn = ensure_dotnet(job)
+    d = TOOLS_DIR / name
+    shutil.rmtree(d, ignore_errors=True)
+    if run_cmd(job, [dn, "tool", "install", "--tool-path", str(d), pkg]):
+        raise Fail(f"dotnet tool install {pkg} failed")
+    return first(d, exe + EXE)
+
+
+def inst_aikido(job):
+    if shutil.which("docker"):
+        return docker_pull(job, "aikido")
+    raise Skip("Aikido does not publish a public download. Download the Local Scanner from your Aikido account "
+               "(https://app.aikido.dev/settings/integrations/localscan), then set its path in Settings - or install Docker and run Setup again "
+               "to use the official image aikidosecurity/local-scanner.")
+
+
+def inst_mobsf(job):
+    dk = shutil.which("docker")
+    if not dk:
+        raise Fail("MobSF runs only in Docker. Install Docker Desktop (https://www.docker.com/products/docker-desktop/) and run Setup again.")
+    if run_cmd(job, [dk, "pull", "opensecurity/mobile-security-framework-mobsf:latest"]):
+        raise Fail("docker pull failed")
+    return None
+
+
+def docker_pull(job, kind):
+    dk = shutil.which("docker")
+    if not dk:
+        raise Fail("Docker was not found. Install and start Docker Desktop (https://www.docker.com/products/docker-desktop/), then run Setup again.")
+    d = DOCKER_IMG[kind]
+    if run_cmd(job, [dk, "pull"] + (["--platform", d["platform"]] if d.get("platform") else []) + [d["docker"]]):
+        raise Fail(f"docker pull {d['docker']} failed (is Docker Desktop running?)")
+    return dict(d)
+
+
+PORTABLE = {
+    "java": lambda j: install_java(j),
+    "dotnet": lambda j: install_dotnet(j),
+    "semgrep": lambda j: venv_tool(j, "semgrep", "semgrep", "semgrep"),
+    "codeql": inst_codeql,
+    "sonar-scanner": inst_sonar_scanner,
+    "jadx": lambda j: gh_archive_tool(j, "jadx", "skylot/jadx", r"jadx-[\d.]+\.zip", ["bin/jadx.bat" if IS_WIN else "bin/jadx"], java=True),
+    "bearer": inst_bearer,
+    "snyk": inst_snyk,
+    "aikido": inst_aikido,
+    "bandit": lambda j: venv_tool(j, "bandit", "bandit[sarif]", "bandit"),
+    "gosec": inst_gosec,
+    "brakeman": inst_brakeman,
+    "spotbugs": lambda j: gh_archive_tool(j, "spotbugs", "spotbugs/spotbugs", r"spotbugs-[\d.]+\.zip", ["*/bin/spotbugs.bat" if IS_WIN else "*/bin/spotbugs"], java=True),
+    "psalm": lambda j: php_or_docker(j, "Psalm", phar_tool(j, "psalm", "vimeo/psalm", r"psalm\.phar")),
+    "phpstan": lambda j: php_or_docker(j, "PHPStan", phar_tool(j, "phpstan", "phpstan/phpstan", r"phpstan\.phar")),
+    "phpcs": lambda j: php_or_docker(j, "PHP_CodeSniffer", phar_tool(j, "phpcs", "PHPCSStandards/PHP_CodeSniffer", r"phpcs\.phar")),
+    "devskim": lambda j: inst_dotnet_tool(j, "devskim", "Microsoft.CST.DevSkim.CLI", "devskim"),
+    "securityscan": lambda j: inst_dotnet_tool(j, "securityscan", "security-scan", "security-scan"),
+    "mobsf": inst_mobsf,
+}
+
+
+def install_tool(job, sid, mode=None):
+    """Install one setup step's tool the way the chosen mode says, and remember where it is."""
+    mode = mode or CFG.get("sonar_mode") or "direct"
+    kind = STEP_KIND.get(sid, sid)
+    if mode == "docker" and kind in DOCKER_IMG:
+        val = docker_pull(job, kind)
+    elif mode == "docker" and sid in ("psalm", "phpcs"):  # no official image: the phar runs with the official PHP image
+        phar = phar_tool(job, sid, {"psalm": "vimeo/psalm", "phpcs": "PHPCSStandards/PHP_CodeSniffer"}[sid], rf"{sid}\.phar")
+        val = php_or_docker(job, sid, phar) if not shutil.which("docker") else None
+        if val is None:
+            if run_cmd(job, [shutil.which("docker"), "pull", PHP_IMG]):
+                raise Fail(f"docker pull {PHP_IMG} failed")
+            val = {"docker": PHP_IMG, "argv": ["php", phar]}
+    else:
+        if mode == "docker":
+            job.log(f"{sid} has no official Docker image, so it is downloaded into {TOOLS_DIR / sid} instead.")
+        val = PORTABLE[sid](job)
+    if val is not None and sid not in ("java", "dotnet"):
+        set_manifest(kind, val)
+    job.log(f"{sid} ready: {tool_label(val if isinstance(val, str) or val is None else 'tool:' + json.dumps(val))}")
+    return val
+
+
+def tool_paths():
+    """Where every tool is, for the 'Tool paths' window (and to add to PATH by hand)."""
+    rows = []
+    names = [("java", "Java (JDK)"), ("dotnet", ".NET SDK"), ("semgrep", "Semgrep"), ("codeql", "CodeQL"), ("sonar", "sonar-scanner"),
+             ("jadx", "jadx"), ("bearer", "Bearer"), ("snyk", "Snyk"), ("aikido", "Aikido"), ("bandit", "Bandit"), ("gosec", "gosec"),
+             ("brakeman", "Brakeman"), ("spotbugs", "SpotBugs"), ("psalm", "Psalm"), ("phpstan", "PHPStan"), ("phpcs", "PHP_CodeSniffer"),
+             ("devskim", "DevSkim"), ("securityscan", "Security Code Scan")]
+    for k, label in names:
+        if k == "java":
+            v = str(Path(java_home(), "bin", "java" + EXE)) if java_home() else shutil.which("java")
+        elif k == "dotnet":
+            v = dotnet_exe() or None
+        else:
+            v = find_tool(k)
+        how = "missing"
+        if v and v.startswith("tool:"):
+            how = "docker" if json.loads(v[5:]).get("docker") else "Tools"
+            p = json.loads(v[5:]).get("argv", [""])
+            path = p[-1] if how == "Tools" else ""
+        else:
+            path = v or ""
+            if v:
+                how = "Tools" if Path(v).resolve().is_relative_to(TOOLS_DIR.resolve()) else "system"
+        rows.append({"key": k, "name": label, "how": how, "value": tool_label(v), "path": path,
+                     "dir": str(Path(path).parent) if path and how != "docker" else ""})
+    return {"tools_dir": str(TOOLS_DIR), "os": OSNAME, "rows": rows}
+
+
 # ───────────────────────── first-run setup + SonarQube server ─────────────────────────
 SONAR_LIST = "https://binaries.sonarsource.com/s3api?prefix=Distribution/sonarqube/&delimiter=/"
 SONAR_DL = "https://binaries.sonarsource.com/Distribution/sonarqube/"
@@ -1734,7 +2281,10 @@ LINKS = {"codeql": "https://github.com/github/codeql-action/releases (download t
 
 
 def sonar_dir():
-    return Path(os.path.expanduser(CFG.get("sonar_home") or "~/sonarqube"))
+    if CFG.get("sonar_home"):
+        return Path(os.path.expanduser(CFG["sonar_home"]))
+    old = Path.home() / "sonarqube"  # where earlier versions installed it
+    return old if sonar_script(old).is_file() else TOOLS_DIR / "sonarqube"
 
 
 def sonar_script(d=None):
@@ -1755,7 +2305,8 @@ def sonar_status():
 
 def java_major():
     try:
-        out = subprocess.run(["java", "-version"], capture_output=True, text=True, timeout=10)
+        jh = java_home()
+        out = subprocess.run([str(Path(jh, "bin", "java" + EXE)) if jh else "java", "-version"], capture_output=True, text=True, timeout=10)
         m = re.search(r'version "(\d+)(?:\.(\d+))?', out.stdout + out.stderr)
         if m:
             return int(m.group(2) or 0) if m.group(1) == "1" else int(m.group(1))
@@ -1772,75 +2323,107 @@ def disk_info(path=None):
     return {"free_gb": round(u.free / 1e9, 1), "free_pct": round(100 * u.free / u.total, 1), "total_gb": round(u.total / 1e9)}
 
 
+SETUP_TOOLS = [  # (step id, title, what it is for, download size)
+    ("java", "Java 21 (Eclipse Temurin JDK)", "needed by SonarQube, jadx and SpotBugs", "~190 MB"),
+    ("semgrep", "Semgrep", "main scanner, 30+ languages, runs locally", "~150 MB"),
+    ("codeql", "CodeQL", "main scanner, deep data-flow analysis; the bundle already has the query packs", "0.7-1.2 GB"),
+    ("codeql-packs", "CodeQL query packs", "newest query packs for the languages you tick (optional with the bundle)", "~20 MB each"),
+    ("sonar-scanner", "sonar-scanner", "sends the code to your SonarQube server (brings its own Java)", "~60 MB"),
+    ("jadx", "jadx", "decompiles APK / JAR / WAR classes to Java before scanning", "~70 MB"),
+    ("bearer", "Bearer CLI", "privacy and security scanner, runs locally", "~16 MB"),
+    ("snyk", "Snyk CLI", "Snyk Code uploads the code to Snyk's cloud; run 'snyk auth' once", "~100 MB"),
+    ("aikido", "Aikido Local Scanner", "uploads the code to Aikido; needs your API key in Settings", "Docker image"),
+    ("bandit", "Bandit", "Python security linter", "~10 MB"),
+    ("gosec", "gosec", "Go security checker", "~35 MB"),
+    ("brakeman", "Brakeman", "Ruby on Rails scanner (needs Ruby, or Docker)", "~5 MB"),
+    ("spotbugs", "SpotBugs", "Java bytecode bug finder", "~15 MB"),
+    ("psalm", "Psalm", "PHP taint analysis (needs PHP, or Docker)", "~75 MB"),
+    ("phpstan", "PHPStan", "PHP static analysis (needs PHP, or Docker)", "~30 MB"),
+    ("phpcs", "PHP_CodeSniffer", "PHP coding standard checker (needs PHP, or Docker)", "~1 MB"),
+    ("dotnet", ".NET SDK 8", "needed by DevSkim and Security Code Scan", "~220 MB"),
+    ("devskim", "DevSkim", ".NET / C# / ASP.NET scanner, no build needed", "~20 MB"),
+    ("securityscan", "Security Code Scan", ".NET taint analysis, needs a buildable .sln/.csproj", "~10 MB"),
+    ("mobsf", "MobSF", "mobile app (APK/IPA) framework, Docker only (install only)", "~1.5 GB"),
+]
+CODEQL_PACK_INFO = [  # pack, language, files, what it finds
+    ("java", "Java / Kotlin", ".java .kt .jsp (and decompiled WAR/JAR/APK)", "SQL / LDAP / XPath injection, XSS, path traversal, XXE, unsafe deserialization, SSRF, weak crypto, hard-coded credentials"),
+    ("javascript", "JavaScript / TypeScript", ".js .jsx .ts .tsx .mjs .vue .html", "XSS, prototype pollution, code / command injection, open redirect, ReDoS, insecure randomness"),
+    ("python", "Python", ".py", "SQL / command / code injection, path traversal, SSRF, unsafe deserialization, weak crypto"),
+    ("go", "Go", ".go", "SQL / command injection, path traversal, SSRF, open redirect, insecure TLS"),
+    ("csharp", "C# / ASP.NET", ".cs .cshtml .razor .aspx", "SQL injection, XSS, path traversal, XXE, unsafe deserialization, weak crypto"),
+    ("cpp", "C / C++", ".c .cpp .cc .h .hpp", "buffer overflows, use-after-free, format strings, integer overflows, command injection"),
+    ("ruby", "Ruby", ".rb .erb", "SQL / code / command injection, XSS, unsafe deserialization, path traversal"),
+    ("swift", "Swift", ".swift (macOS only)", "injection, insecure storage, weak crypto, cleartext transmission"),
+    ("rust", "Rust", ".rs", "SQL injection, path traversal, cleartext logging, weak crypto"),
+    ("actions", "GitHub Actions", ".github/workflows/*.yml", "workflow injection, untrusted checkout, excessive permissions"),
+]
+
+
+def setup_how(sid, mode):
+    kind = STEP_KIND.get(sid, sid)
+    if sid == "codeql-packs":
+        return "codeql pack download codeql/<language>-queries"
+    if mode == "docker" and kind in DOCKER_IMG:
+        return "docker pull " + DOCKER_IMG[kind]["docker"]
+    if mode == "docker" and sid in ("psalm", "phpcs"):
+        return f"download {sid}.phar into {TOOLS_DIR / sid}, run it with docker image {PHP_IMG}"
+    if sid == "aikido":
+        return "no public download: docker image aikidosecurity/local-scanner when Docker is present, else download it from your Aikido account"
+    if sid == "mobsf":
+        return "docker pull opensecurity/mobile-security-framework-mobsf"
+    if sid == "dotnet":
+        return f"Microsoft dotnet-install script, SDK 8.0 into {TOOLS_DIR / 'dotnet'}"
+    if sid in ("devskim", "securityscan"):
+        return f"dotnet tool install --tool-path {TOOLS_DIR / sid}"
+    if sid in ("semgrep", "bandit"):
+        return f"own Python virtual environment in {TOOLS_DIR / sid}"
+    if sid == "brakeman":
+        return f"gem install into {TOOLS_DIR / sid} (Docker image presidentbeef/brakeman when Ruby is missing)"
+    src = {"java": "api.adoptium.net", "codeql": "github.com/github/codeql-action", "sonar-scanner": "binaries.sonarsource.com",
+           "jadx": "github.com/skylot/jadx", "bearer": "github.com/Bearer/bearer", "snyk": "static.snyk.io", "gosec": "github.com/securego/gosec",
+           "spotbugs": "github.com/spotbugs/spotbugs", "psalm": "github.com/vimeo/psalm", "phpstan": "github.com/phpstan/phpstan",
+           "phpcs": "github.com/PHPCSStandards/PHP_CodeSniffer"}.get(sid, "")
+    return f"download from {src} into {TOOLS_DIR / sid}" + (" (checksum checked)" if sid not in ("psalm", "phpstan", "phpcs", "jadx", "spotbugs") else "")
+
+
 def setup_info(mode=None):
     mode = mode or CFG.get("sonar_mode") or ("docker" if shutil.which("docker") else "direct")
-    brew = shutil.which("brew") if OSNAME == "mac" else None
-    pip = [sys.executable, "-m", "pip", "install", "--user", "semgrep"]
+    dk = shutil.which("docker")
     steps = []
-
-    def add(sid, title, present, cmd=None, manual=None, internal=False, optional=False):
-        steps.append({"id": sid, "title": title, "present": bool(present), "cmd": cmd, "internal": internal, "optional": optional,
-                      "manual": manual or ("" if cmd or internal else LINKS.get(sid, ""))})
-
-    add("semgrep", "Semgrep", find_tool("semgrep"), pip if not (brew and OSNAME == "mac") else [brew, "install", "semgrep"])
-    cq = find_tool("codeql")
-    add("codeql", "CodeQL", cq, [brew, "install", "--cask", "codeql"] if brew else None,
-        None if brew else (LINKS["codeql"] if OSNAME != "mac" else "Install Homebrew from https://brew.sh, then reopen Setup"))
-    add("codeql-packs", "CodeQL query packs (needed once per language)", False, ["codeql pack download"] if cq else None,
-        None if cq else "Install CodeQL first")
-    add("sonar-scanner", "sonar-scanner", find_tool("sonar"), [brew, "install", "sonar-scanner"] if brew else None,
-        None if brew else (LINKS["sonar-scanner"] if OSNAME != "mac" else "Install Homebrew from https://brew.sh, then reopen Setup"))
-    add("jadx", "jadx (decompiler for APK / JAR / WAR)", find_tool("jadx"), [brew, "install", "jadx"] if brew else None,
-        None if brew else (LINKS["jadx"] if OSNAME != "mac" else "Install Homebrew from https://brew.sh, then reopen Setup"))
-    npm = shutil.which("npm")
-    add("bearer", "Bearer CLI - optional extra scanner, runs locally (Java, JS/TS, Python, PHP, Ruby, Go)", find_tool("bearer"),
-        [[brew, "tap", "bearer/tap"], [brew, "install", "bearer/tap/bearer"]] if brew else None,  # newer Homebrew needs the tap added first
-         None if brew else "https://docs.bearer.com/guides/installation/", optional=True)
-    add("aikido", "Aikido Local Scanner - optional; uploads code to Aikido. Download the binary from your Aikido account (Settings > Integrations > Local Scanner), put it on PATH or set its path in Settings, then add your API key in Settings", find_tool("aikido"),
-        None, "https://app.aikido.dev/settings/integrations/localscan  (docs: https://help.aikido.dev/code-scanning/local-code-scanning/cli-options-for-local-scanner)", optional=True)
-    add("snyk", "Snyk CLI - optional; Snyk Code uploads your code to Snyk's cloud. After installing run 'snyk auth' once", find_tool("snyk"),
-        [brew, "install", "snyk-cli"] if brew else ([npm, "install", "-g", "snyk"] if npm else None), None, optional=True)
-    py = [sys.executable, "-m", "pip", "install", "--user"]
-    gem, go, comp = shutil.which("gem"), shutil.which("go"), shutil.which("composer")
-    more = "Optional extra tool (install only; ScanHub does not run it yet)"
-    add("bandit", f"Bandit - Python security linter. {more}", find_tool("bandit"), py + ["bandit"], None, optional=True)
-    add("gosec", f"gosec - Go security checker. {more}", find_tool("gosec"),
-        [brew, "install", "gosec"] if brew else ([go, "install", "github.com/securego/gosec/v2/cmd/gosec@latest"] if go else None),
-        "Install Go (https://go.dev/dl/) then: go install github.com/securego/gosec/v2/cmd/gosec@latest", optional=True)
-    add("brakeman", f"Brakeman - Ruby on Rails scanner. {more}", find_tool("brakeman"),
-        [gem, "install", "--user-install", "brakeman"] if gem else None,  # not in Homebrew core
-        "Install Ruby then: gem install brakeman", optional=True)
-    add("spotbugs", f"SpotBugs - Java bytecode bugs (needs Java). {more}", find_tool("spotbugs"),
-        [brew, "install", "spotbugs"] if brew else None, "https://github.com/spotbugs/spotbugs/releases (unzip, add bin to PATH)", optional=True)
-    add("mobsf", f"MobSF - mobile app (APK/IPA) security framework, runs as a web server in Docker. {more}",
-        bool(shutil.which("docker")) and subprocess.run(["docker", "image", "inspect", "opensecurity/mobile-security-framework-mobsf"],
-                                                         capture_output=True).returncode == 0 if shutil.which("docker") else False,
-        ["docker", "pull", "opensecurity/mobile-security-framework-mobsf:latest"] if shutil.which("docker") else None,
-        "Install Docker first (https://www.docker.com/products/docker-desktop/), then docker pull opensecurity/mobile-security-framework-mobsf", optional=True)
-    add("psalm", f"Psalm - PHP static analysis (security taint analysis). {more}", find_tool("psalm"),
-        [comp, "global", "require", "vimeo/psalm"] if comp else None, "Install PHP + Composer (https://getcomposer.org) then: composer global require vimeo/psalm", optional=True)
-    add("phpstan", f"PHPStan - PHP static analysis. {more}", find_tool("phpstan"),
-        [brew, "install", "phpstan"] if brew else ([comp, "global", "require", "phpstan/phpstan"] if comp else None),
-        "Install PHP + Composer then: composer global require phpstan/phpstan", optional=True)
-    add("phpcs", f"PHP_CodeSniffer - PHP coding standard / style checker. {more}", find_tool("phpcs"),
-        [brew, "install", "php-code-sniffer"] if brew else ([comp, "global", "require", "squizlabs/php_codesniffer"] if comp else None),
-        "Install PHP + Composer then: composer global require squizlabs/php_codesniffer", optional=True)
-    dn = shutil.which("dotnet")
-    add("devskim", f".NET / C# / ASP.NET (.cs .aspx .cshtml) - Microsoft DevSkim, no build needed (needs the .NET SDK). {more}", find_tool("devskim"),
-        [dn, "tool", "install", "--global", "Microsoft.CST.DevSkim.CLI"] if dn else None,
-        "Install the .NET SDK (https://dotnet.microsoft.com/download) then: dotnet tool install --global Microsoft.CST.DevSkim.CLI", optional=True)
-    add("securityscan", f".NET Security Code Scan - taint analysis, needs a buildable .sln/.csproj. {more}", find_tool("securityscan"),
-        [dn, "tool", "install", "--global", "security-scan"] if dn else None,
-        "Install the .NET SDK then: dotnet tool install --global security-scan", optional=True)
+    for sid, title, desc, size in SETUP_TOOLS:
+        kind = STEP_KIND.get(sid, sid)
+        if sid == "java":
+            jm = java_major()
+            have, where = bool(jm and jm >= 17), (f"Java {jm}" if jm else "")
+        elif sid == "dotnet":
+            have, where = bool(dotnet_exe() and dotnet_sdk()), dotnet_sdk()
+        elif sid == "codeql-packs":
+            have, where = False, ""
+        elif sid == "mobsf":
+            have = bool(dk) and subprocess.run([dk, "image", "inspect", "opensecurity/mobile-security-framework-mobsf"], capture_output=True).returncode == 0
+            where = "docker image" if have else ""
+        else:
+            v = find_tool(kind)
+            have, where = bool(v), tool_label(v)
+        steps.append({"id": sid, "title": title, "desc": desc, "size": size, "present": have, "where": where, "how": setup_how(sid, mode),
+                      "optional": sid in ("aikido", "mobsf", "codeql-packs", "snyk"), "internal": True, "cmd": None, "manual": ""})
     if mode == "docker":
-        add("docker", "Docker", shutil.which("docker"), None, LINKS["docker"])
+        steps.append({"id": "docker", "title": "Docker", "desc": "runs SonarQube and the tools that have an official image", "size": "",
+                      "present": bool(dk), "where": dk or "", "how": "install Docker Desktop yourself (needs admin rights): " + LINKS["docker"],
+                      "optional": False, "internal": True, "cmd": None, "manual": LINKS["docker"]})
     if mode == "direct":
-        add("sonar-install", f"SonarQube Community Build (download about 1 GB into {sonar_dir()})", sonar_script().is_file(), internal=True)
+        steps.append({"id": "sonar-install", "title": "SonarQube Community Build", "desc": "the SonarQube server (needs Java 17+, set up above)",
+                      "size": "~1 GB", "present": sonar_script().is_file(), "where": str(sonar_dir()) if sonar_script().is_file() else "",
+                      "how": f"download from binaries.sonarsource.com into {sonar_dir()} (checksum checked)", "optional": False, "internal": True,
+                      "cmd": None, "manual": ""})
     if mode in ("docker", "direct"):
-        add("sonar-start", "Start the SonarQube server", sonar_status() == "UP", internal=True)
-    return {"os": OSNAME, "os_label": platform.platform(), "mode": mode, "java": java_major(), "docker": shutil.which("docker"),
-            "brew": brew, "disk": disk_info(), "sonar": {"status": sonar_status(), "url": CFG["sonar_url"], "dir": str(sonar_dir()),
-            "installed": sonar_script().is_file()}, "steps": steps}
+        steps.append({"id": "sonar-start", "title": "Start the SonarQube server", "desc": "first start takes 1-3 minutes", "size": "",
+                      "present": sonar_status() == "UP", "where": CFG["sonar_url"] if sonar_status() == "UP" else "",
+                      "how": "docker run sonarqube:community" if mode == "docker" else "runs the SonarQube start script in the background",
+                      "optional": False, "internal": True, "cmd": None, "manual": ""})
+    return {"os": OSNAME, "os_label": platform.platform(), "mode": mode, "java": java_major(), "docker": dk, "arch": MACH,
+            "tools_dir": str(TOOLS_DIR), "disk": disk_info(), "packs": [{"id": p, "lang": l, "files": f, "finds": w} for p, l, f, w in CODEQL_PACK_INFO],
+            "sonar": {"status": sonar_status(), "url": CFG["sonar_url"], "dir": str(sonar_dir()), "installed": sonar_script().is_file()}, "steps": steps}
 
 
 def sonar_latest():
@@ -1861,9 +2444,7 @@ def sonar_install(job):
     di = disk_info(d.parent)
     if di["free_gb"] < 4:
         raise Fail(f"Only {di['free_gb']} GB free; the download and unpacking need about 4 GB. Free some space first.")
-    jm = java_major()
-    if not jm or jm < 17:
-        job.log(f"Java 17 or newer is needed to run SonarQube (found: {jm or 'none'}). Install it before starting the server.", "warn")
+    ensure_java(job, 17)  # SonarQube needs Java 17+; downloads a JDK into Tools/java when there is none
     ver = sonar_latest()
     url = f"{SONAR_DL}sonarqube-{ver}.zip"
     tmp = d.parent / ".scanhub-sonar-dl"
@@ -1947,9 +2528,10 @@ def sonar_start(job, _retried=False):
         di = disk_info(d)
         if di["free_gb"] < 2:
             raise Fail(f"Only {di['free_gb']} GB of disk is free; SonarQube needs a little room to start. Free some space and try again.")
+        ensure_java(job, 17)
         (d / "logs").mkdir(exist_ok=True)
         lf = open(d / "logs" / "scanhub-start.log", "ab")
-        kw = dict(cwd=str(d), stdout=lf, stderr=subprocess.STDOUT)
+        kw = dict(cwd=str(d), stdout=lf, stderr=subprocess.STDOUT, env={**os.environ, **tool_env()})
         if IS_WIN:
             kw["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | getattr(subprocess, "DETACHED_PROCESS", 0)
             cmd = [str(sc)]
@@ -2024,11 +2606,13 @@ def run_setup(steps, mode, packs):
                         rc = run_cmd(job, [cq, "pack", "download", f"codeql/{p}-queries"])
                         if rc:
                             raise Fail(f"Could not download codeql/{p}-queries (exit {rc})")
-                elif st["cmd"]:
-                    for c in (st["cmd"] if isinstance(st["cmd"][0], list) else [st["cmd"]]):
-                        rc = run_cmd(job, c)
-                        if rc:
-                            raise Fail(f"Command exited with code {rc}")
+                elif sid == "docker":
+                    if not shutil.which("docker"):
+                        raise Fail("Docker is not installed. Docker Desktop needs admin rights, so install it yourself: " + LINKS["docker"] +
+                                   " - then press Run again. Until then the tools are downloaded into Tools/ instead.")
+                    job.log("Docker found: " + shutil.which("docker"))
+                elif sid in PORTABLE:
+                    install_tool(job, sid, "docker" if mode == "docker" and shutil.which("docker") else "direct")
                 else:
                     raise Skip("Install this one yourself: " + (st["manual"] or "no automatic install on this system"))
                 job.step(sid, "done")
@@ -2266,7 +2850,7 @@ class H(BaseHTTPRequestHandler):
             c = {k: v for k, v in CFG.items() if k not in ("sonar_token", "aikido_key")}
             c["sonar_token_set"] = bool(CFG["sonar_token"])
             c["aikido_key_set"] = bool(CFG["aikido_key"])
-            c["found"] = {k: find_tool(k) for k in ("semgrep", "codeql", "sonar", "jadx", "snyk", "bearer", *EXTRA)}
+            c["found"] = {k: tool_label(find_tool(k)) for k in ("semgrep", "codeql", "sonar", "jadx", "snyk", "bearer", *EXTRA)}
             c["build"] = version_line()
             c["sonar_status"] = sonar_status()
             return self.send(c)
@@ -2284,6 +2868,8 @@ class H(BaseHTTPRequestHandler):
                               "log_len": len(get_job("_update").lines)})
         if u.path == "/api/setup":
             return self.send(setup_info(q.get("mode")))
+        if u.path == "/api/toolpaths":
+            return self.send(tool_paths())
         if u.path == "/api/logs" and (q.get("id") in PROJECTS or q.get("id") in ("_setup", "_update")):
             return self.sse(q["id"], int(q.get("from", 0) or 0))
         if u.path == "/api/file" and q.get("id") in PROJECTS:
@@ -2540,7 +3126,9 @@ INDEX = r"""<!doctype html><html><head><meta charset=utf-8><title>ScanHub</title
 <meta name=viewport content="width=device-width,initial-scale=1">
 <script>(function(){try{var t=localStorage.getItem('sh-theme');if(!t)t=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';document.documentElement.dataset.theme=t}catch(e){document.documentElement.dataset.theme='dark'}try{if(localStorage.getItem('sh-nav')==='c')document.documentElement.dataset.nav='c'}catch(e){}})()</script>
 <style>
-:root{--ease:cubic-bezier(.2,.8,.2,1);--r:14px;--a1:#6d7cff;--a2:#9b5cf6}
+:root{--ease:cubic-bezier(.2,.8,.2,1);--r:14px;--a1:#6d7cff;--a2:#9b5cf6;--m-up:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12'/%3E%3C/svg%3E");--m-ok:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");--m-x:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 6 6 18M6 6l12 12'/%3E%3C/svg%3E");--m-chev:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m9 18 6-6-6-6'/%3E%3C/svg%3E")}
+.ic{width:16px;height:16px;flex:none;vertical-align:-3px;display:inline-block}.ic.sm{width:13px;height:13px;vertical-align:-2px}button .ic{pointer-events:none}.empty .big .ic{width:44px;height:44px;color:var(--a1)}
+.tool .tk .ic{width:12px;height:12px;stroke-width:3}.fold .ico .ic{color:var(--a1)}.chip .ic{margin-left:2px}#ftool button{display:inline-flex;align-items:center;gap:4px}
 :root[data-theme=dark]{color-scheme:dark;--bg:#0a0d14;--bg2:#10141d;--card:#131825;--line:#212a3a;--line2:#2f3b50;--text:#e7ebf3;--muted:#8793a7;--glass:rgba(14,18,28,.72);
  --in:#0b0f17;--ok:#34d399;--okbg:rgba(52,211,153,.12);--bad:#f87171;--badbg:rgba(248,113,113,.12);--warn:#fbbf24;--warnbg:rgba(251,191,36,.12);--info:#7aa2ff;--shadow:0 10px 30px rgba(0,0,0,.35);
  --log:#080b11;--logt:#c5cddb;--code:#7ee0a8;--glow:rgba(109,124,255,.35);--blob1:rgba(109,124,255,.12);--blob2:rgba(155,92,246,.10)}
@@ -2607,14 +3195,14 @@ main>.card:last-child{flex:1;min-height:340px}
 .title{font-size:20px;font-weight:650;letter-spacing:.2px}
 @keyframes rise{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
 #drop,#nDrop{position:relative;border:1.5px dashed var(--line2);border-radius:12px;padding:22px 16px 18px;text-align:center;color:var(--muted);cursor:pointer;background:var(--in);transition:all .25s var(--ease)}
-#drop::before,#nDrop::before{content:"⬆";display:block;font-size:20px;margin-bottom:4px;color:var(--a1);animation:float 2.6s ease-in-out infinite}
+#drop::before,#nDrop::before{content:"";display:block;width:22px;height:22px;margin:0 auto 6px;background:var(--a1);-webkit-mask:var(--m-up) center/contain no-repeat;mask:var(--m-up) center/contain no-repeat;animation:float 2.6s ease-in-out infinite}
 #drop:hover,#nDrop:hover{border-color:var(--a1);color:var(--text)}#drop.over,#nDrop.over{border-color:var(--a1);background:var(--glow);transform:scale(1.012);color:var(--text);box-shadow:0 0 0 4px var(--glow)}
 @keyframes float{50%{transform:translateY(-4px)}}
 .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.row>label{margin:0}
 .pill{display:inline-flex;align-items:center;gap:6px;padding:3px 11px;border-radius:999px;background:var(--in);border:1px solid var(--line);color:var(--muted);font-size:12px;font-weight:500;animation:pop .3s var(--ease) both}
 .pill.running{background:var(--warnbg);color:var(--warn);border-color:transparent}.pill.running::before{content:"";width:10px;height:10px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;animation:spin .7s linear infinite}
-.pill.done{background:var(--okbg);color:var(--ok);border-color:transparent}.pill.done::before{content:"✓"}
-.pill.failed{background:var(--badbg);color:var(--bad);border-color:transparent}.pill.failed::before{content:"✕"}.pill.skipped::before{content:"–"}
+.pill.done{background:var(--okbg);color:var(--ok);border-color:transparent}.pill.done::before{content:"";width:11px;height:11px;background:currentColor;-webkit-mask:var(--m-ok) center/contain no-repeat;mask:var(--m-ok) center/contain no-repeat}
+.pill.failed{background:var(--badbg);color:var(--bad);border-color:transparent}.pill.failed::before{content:"";width:11px;height:11px;background:currentColor;-webkit-mask:var(--m-x) center/contain no-repeat;mask:var(--m-x) center/contain no-repeat}.pill.skipped::before{content:"–"}
 @keyframes spin{to{transform:rotate(360deg)}}@keyframes pulse{50%{opacity:.35}}@keyframes pop{from{opacity:0;transform:scale(.85)}to{opacity:1;transform:none}}
 #log,#slog,#ulog{flex:1;min-height:260px;max-height:62vh;background:var(--log);color:var(--logt);border:1px solid var(--line);border-radius:12px;padding:12px 14px;overflow:auto;font:12px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-all}
 .term{position:fixed;left:0;right:0;bottom:0;height:var(--th,280px);z-index:25;display:flex;flex-direction:column;background:var(--log);border-top:2px solid var(--a1);box-shadow:0 -10px 40px #0004}
@@ -2652,11 +3240,15 @@ body{padding-bottom:var(--dock,0px)}
 .l-err{color:var(--bad)}.l-warn{color:var(--warn)}.l-step{color:var(--info);font-weight:700;margin-top:6px}.l-cmd{color:var(--code)}
 ::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-thumb{background:var(--line2);border-radius:10px;border:2px solid transparent;background-clip:content-box}::-webkit-scrollbar-thumb:hover{background:var(--muted);background-clip:content-box;border:2px solid transparent}
 .srow{display:flex;gap:10px;align-items:flex-start;margin:8px 0;color:var(--text);padding:8px 10px;border-radius:10px;transition:background .2s}.srow:hover{background:var(--in)}
+.mcards{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:8px 0 4px}.mcard{border:1px solid var(--line);border-radius:12px;padding:10px 12px;cursor:pointer;color:var(--text);transition:border-color .2s,background .2s}
+.mcard:hover{background:var(--in)}.mcard.on{border-color:var(--a1);box-shadow:0 0 0 1px var(--a1) inset;background:var(--in)}.mcard b{display:block;margin-bottom:4px}.mcard span{display:block;font-size:12px;color:var(--muted)}.mcard em{display:block;font-size:11.5px;color:var(--warn);font-style:normal;margin-top:4px}
+@media (max-width:620px){.mcards{grid-template-columns:1fr}}
+.ptab{width:100%;border-collapse:collapse;margin-top:10px;font-size:12.5px;color:var(--text)}.ptab th{text-align:left;color:var(--muted);font-weight:500;padding:4px 6px}.ptab td{padding:5px 6px;border-top:1px solid var(--line);vertical-align:top}.ptab code{font:11.5px ui-monospace,Menlo,Consolas,monospace;word-break:break-all}
 .srow small{display:block;color:var(--muted);font:11px ui-monospace,Menlo,Consolas,monospace;margin-top:2px}.ok{color:var(--ok)}.bad{color:var(--bad)}
 textarea{color:var(--code);font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;resize:vertical}
 a{color:var(--info);text-decoration:none;border-bottom:1px solid transparent;transition:border-color .2s}a:hover{border-bottom-color:currentColor}
 #files a{padding:2px 9px;border:1px solid var(--line);border-radius:8px;background:var(--in);font-size:12px}#files a:hover{border-color:var(--a1);transform:translateY(-1px)}
-details>summary{cursor:pointer;font-weight:600;list-style:none;display:flex;align-items:center;gap:8px;user-select:none}details>summary::before{content:"▸";color:var(--muted);transition:transform .25s var(--ease)}details[open]>summary::before{transform:rotate(90deg)}
+details>summary{cursor:pointer;font-weight:600;list-style:none;display:flex;align-items:center;gap:8px;user-select:none}details>summary::before{content:"";width:12px;height:12px;flex:none;background:var(--muted);-webkit-mask:var(--m-chev) center/contain no-repeat;mask:var(--m-chev) center/contain no-repeat;transition:transform .25s var(--ease)}details[open]>summary::before{transform:rotate(90deg)}
 details>summary::-webkit-details-marker{display:none}
 dialog{background:var(--card);color:var(--text);border:1px solid var(--line2);border-radius:18px;width:min(520px,94vw);padding:20px 22px;box-shadow:0 30px 80px rgba(0,0,0,.45)}
 dialog[open]{animation:dpop .28s var(--ease)}dialog::backdrop{background:rgba(5,8,14,.55);backdrop-filter:blur(5px);animation:fadebd .25s ease}
@@ -2671,9 +3263,9 @@ label{display:block;margin:12px 0 5px;color:var(--muted);font-size:12px;font-wei
 @media (max-width:820px){:root[data-nav=c] aside{display:none}.wrap{flex-direction:column}aside{width:auto;position:static;height:auto;border-right:0;border-bottom:1px solid var(--line)}main{padding:14px}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
 </style></head><body>
-<header><button class=g id=navBtn onclick="toggleNav()" title="Collapse / expand the sidebar ( [ )"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg></button><div class=brand><div class=logo>S</div><h1>ScanHub</h1></div><span id=chips class=row></span><span class=sp></span><button class=g id=updBtn style="display:none" onclick="showUpd()">⬆ Update</button><span class=muted id=ver title="About this build">v__VERSION__</span><button class=g id=themeBtn onclick="toggleTheme()" title="Switch light / dark"><svg class=sun viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx=12 cy=12 r=4.2 /><path d="M12 2v2.5M12 19.5V22M4.2 4.2l1.8 1.8M18 18l1.8 1.8M2 12h2.5M19.5 12H22M4.2 19.8L6 18M18 6l1.8-1.8"/></svg><svg class=moon viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a6.7 6.7 0 0 0 9.8 9.8z"/></svg></button><button class=g onclick="openSetup()">Setup</button><button class=g onclick="openSettings()">Settings</button></header>
+<header><button class=g id=navBtn onclick="toggleNav()" title="Collapse / expand the sidebar ( [ )"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg></button><div class=brand><div class=logo>S</div><h1>ScanHub</h1></div><span id=chips class=row></span><span class=sp></span><button class=g id=updBtn style="display:none" onclick="showUpd()"><i data-ic=up></i> Update</button><span class=muted id=ver title="About this build">v__VERSION__</span><button class=g id=themeBtn onclick="toggleTheme()" title="Switch light / dark"><svg class=sun viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx=12 cy=12 r=4.2 /><path d="M12 2v2.5M12 19.5V22M4.2 4.2l1.8 1.8M18 18l1.8 1.8M2 12h2.5M19.5 12H22M4.2 19.8L6 18M18 6l1.8-1.8"/></svg><svg class=moon viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a6.7 6.7 0 0 0 9.8 9.8z"/></svg></button><button class=g onclick="openSetup()">Setup</button><button class=g onclick="openSettings()">Settings</button></header>
 <div class=wrap><aside><button id=newBtn onclick="openNew()" title="New project"><span>+</span><span class=lbl> New project</span></button><div id=ftool></div><div id=list></div></aside>
-<main id=main><div class=empty><div class=big>⌁</div><h2>No project yet</h2><p>Create a project, drop your WAR / JAR / APK and let Semgrep, CodeQL and SonarQube do the rest.</p><button onclick="openNew()">+ New project</button></div></main></div>
+<main id=main><div class=empty><div class=big><i data-ic=shield></i></div><h2>No project yet</h2><p>Create a project, drop your WAR / JAR / APK and let Semgrep, CodeQL and SonarQube do the rest.</p><button onclick="openNew()">+ New project</button></div></main></div>
 
 <dialog id=dNew><form method=dialog onsubmit="return false"><b>New project</b>
 <label>Project name</label><input type=text id=nName>
@@ -2693,8 +3285,12 @@ label{display:block;margin:12px 0 5px;color:var(--muted);font-size:12px;font-wei
 
 <dialog id=dSetup style="width:min(780px,95vw)"><form method=dialog onsubmit="return false"><b>Setup - install the tools and start SonarQube</b>
 <div id=setupBody class=muted style="margin-top:8px">Loading ...</div>
-<div class=row style="margin-top:12px"><button id=sRun onclick="runSetup()">Run selected</button><button id=sStart class=g onclick="startSonar()">Start SonarQube now</button><button id=sStop class=r onclick="api('/api/setup/cancel',{})">Stop</button><span class=sp style="flex:1"></span><button class=g onclick="closeSetup()">Close</button></div>
+<div class=row style="margin-top:12px"><button id=sRun onclick="runSetup()">Run selected</button><button id=sStart class=g onclick="startSonar()">Start SonarQube now</button><button id=sStop class=r onclick="api('/api/setup/cancel',{})">Stop</button><span class=sp style="flex:1"></span><button class=g onclick="openPaths()">Tool paths</button><button class=g onclick="closeSetup()">Close</button></div>
 <div id=slog style="margin-top:12px;height:210px;flex:none;min-height:0"></div></form></dialog>
+
+<dialog id=dPaths style="width:min(860px,95vw)"><form method=dialog onsubmit="return false"><b>Tool paths</b>
+<div id=pBody class=muted style="margin-top:8px">Loading ...</div>
+<div class=row style="margin-top:12px;justify-content:flex-end"><button class=g onclick="cpPaths()">Copy PATH line</button><button class=g onclick="dPaths.close()">Close</button></div></form></dialog>
 
 <dialog id=dUpd style="width:min(660px,95vw)"><form method=dialog onsubmit="return false"><b id=uTitle>Update available</b>
 <div id=uBody class=muted style="margin-top:8px"></div>
@@ -2721,6 +3317,34 @@ label{display:block;margin:12px 0 5px;color:var(--muted);font-size:12px;font-wei
 <script>
 const $=s=>document.querySelector(s);
 const h=(t,a,...c)=>{const e=document.createElement(t);for(const k in a||{})k.startsWith('on')?e[k]=a[k]:e.setAttribute(k,a[k]);c.flat().forEach(x=>e.append(x));return e};
+const ICONS={folderPlus:'<path d="M12 10v6M9 13h6"/><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+ folder:'<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+ folderOpen:'<path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/>',
+ copy:'<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+ cut:'<circle cx="6" cy="6" r="3"/><path d="M8.12 8.12 12 12M20 4 8.12 15.88"/><circle cx="6" cy="18" r="3"/><path d="M14.8 14.8 20 20"/>',
+ paste:'<rect width="8" height="4" x="8" y="2" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>',
+ pencil:'<path d="M21.17 6.81a1 1 0 0 0-3.99-3.99L3.84 16.17a2 2 0 0 0-.5.83l-1.32 4.35a.5.5 0 0 0 .62.62l4.35-1.32a2 2 0 0 0 .83-.5z"/>',
+ trash:'<path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
+ chevR:'<path d="m9 18 6-6-6-6"/>',chevD:'<path d="m6 9 6 6 6-6"/>',check:'<path d="M20 6 9 17l-5-5"/>',x:'<path d="M18 6 6 18M6 6l12 12"/>',
+ play:'<path d="M7 4v16l13-8z"/>',stop:'<rect x="6" y="6" width="12" height="12" rx="2"/>',
+ refresh:'<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
+ ext:'<path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+ terminal:'<path d="m4 17 6-6-6-6M12 19h8"/>',down:'<path d="M12 5v14M19 12l-7 7-7-7"/>',
+ up:'<circle cx="12" cy="12" r="10"/><path d="m16 12-4-4-4 4M12 16V8"/>',
+ shield:'<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>',
+ download:'<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>',
+ box:'<path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5M12 22V12"/>',
+ server:'<rect width="20" height="8" x="2" y="2" rx="2"/><rect width="20" height="8" x="2" y="14" rx="2"/><path d="M6 6h.01M6 18h.01"/>',
+ list:'<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',info:'<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>',
+ alert:'<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4M12 17h.01"/>',
+ cpu:'<rect width="16" height="16" x="4" y="4" rx="2"/><rect width="6" height="6" x="9" y="9" rx="1"/><path d="M15 2v2M15 20v2M2 15h2M2 9h2M20 15h2M20 9h2M9 2v2M9 20v2"/>',
+ hdd:'<path d="M22 12H2M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11zM6 16h.01M10 16h.01"/>',
+ coffee:'<path d="M10 2v2M14 2v2M16 8a1 1 0 0 1 1 1v8a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1h14a4 4 0 1 1 0 8h-1"/>',
+ upload:'<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/>',cloud:'<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>'};
+function ic(n,c){const s=document.createElementNS('http://www.w3.org/2000/svg','svg');s.setAttribute('viewBox','0 0 24 24');s.setAttribute('class','ic'+(c?' '+c:''));
+  s.setAttribute('fill','none');s.setAttribute('stroke','currentColor');s.setAttribute('stroke-width','2');s.setAttribute('stroke-linecap','round');s.setAttribute('stroke-linejoin','round');s.setAttribute('aria-hidden','true');s.innerHTML=ICONS[n]||'';return s}
+document.querySelectorAll('i[data-ic]').forEach(i=>i.replaceWith(ic(i.dataset.ic,i.className)));
+
 async function api(p,b){const r=await fetch(p,b===undefined?{}:{method:'POST',headers:{'X-ScanHub':'1','Content-Type':'application/json'},body:JSON.stringify(b)});const d=await r.json();if(d.error){alert(d.error);throw d.error}return d}
 let P=[],cur=null,es=null,n=0,follow=true,pending=null;
 const XT=['aikido','bandit','gosec','brakeman','spotbugs','psalm','phpstan','phpcs','devskim','securityscan'],ALLT=['semgrep','codeql','sonarqube','snyk','bearer',...XT],INSK={sonarqube:'sonar'};
@@ -2769,7 +3393,7 @@ function renderList(){const l=$('#list'),col=FOLD(),rows=[];
       const r=h('div',{class:'fold'+(curF===fo?' on':''),draggable:'true',style:'margin-left:'+(d*14)+'px',title:fo+'  (drag projects here; Alt = copy)',
         onclick:()=>{curF=fo;const c=FOLD();open?c.add(fo):c.delete(fo);setFold(c);renderList();tool()},
         ondragstart:e=>{e.dataTransfer.setData('text/x-sh',JSON.stringify({t:'f',id:fo}));e.dataTransfer.effectAllowed='move'}},
-        h('span',{class:'arw'},open?'▾':'▸'),h('span',{class:'ico'},open?'📂':'📁'),h('span',{class:'nm'},baseOf(fo)),h('small',{},String(cnt(fo))));
+        h('span',{class:'arw'},ic(open?'chevD':'chevR','sm')),h('span',{class:'ico'},ic(open?'folderOpen':'folder')),h('span',{class:'nm'},baseOf(fo)),h('small',{},String(cnt(fo))));
       rows.push(dz(r,fo));if(open)walk(fo,d+1)}
     for(const p of P.filter(p=>(p.folder||'')===f))rows.push(projRow(p,d))};
   walk('',0);
@@ -2778,53 +3402,67 @@ function renderList(){const l=$('#list'),col=FOLD(),rows=[];
 function tool(){const t=$('#ftool');if(!t)return;const b=(txt,tip,fn,dis)=>{const x=h('button',{class:'g sm',title:tip,onclick:fn},txt);if(dis)x.disabled=true;return x};
   const sel=cur&&P.find(p=>p.snap.id==cur);
   t.replaceChildren(
-    b('📁+','New folder'+(curF?' inside '+curF:' at the top'),async()=>{const n=prompt('Folder name'+(curF?' (inside '+curF+')':''));if(!n||!n.trim())return;await api('/api/folder',{op:'create',path:(curF?curF+'/':'')+n.trim()});load(true)}),
+    b(ic('folderPlus'),'New folder'+(curF?' inside '+curF:' at the top'),async()=>{const n=prompt('Folder name'+(curF?' (inside '+curF+')':''));if(!n||!n.trim())return;await api('/api/folder',{op:'create',path:(curF?curF+'/':'')+n.trim()});load(true)}),
     b('Copy','Copy the open project (then Paste into a folder)',()=>{CLIP={mode:'copy',ids:[cur]};tool()},!sel),
     b('Cut','Move the open project (then Paste into a folder)',()=>{CLIP={mode:'cut',ids:[cur]};tool()},!sel),
     b('Paste',CLIP?('Paste '+CLIP.mode+' into '+(curF||'the top level')):'Nothing copied yet',async()=>{if(!CLIP)return;const m=CLIP.mode;await api(m==='copy'?'/api/copy':'/api/move',{ids:CLIP.ids,folder:curF});if(m==='cut')CLIP=null;load(true)},!CLIP),
-    b('✎','Rename the selected folder',async()=>{const n=prompt('New name for '+curF,baseOf(curF));if(!n||!n.trim()||n.trim()===baseOf(curF))return;const to=(parentOf(curF)?parentOf(curF)+'/':'')+n.trim();await api('/api/folder',{op:'move',path:curF,to});curF=to;load(true)},!curF),
-    b('🗑','Delete the selected folder (its projects move up, nothing is deleted from disk)',async()=>{if(!confirm('Delete folder "'+curF+'"?\nIts projects and sub-folders move up one level. Nothing is deleted from disk.'))return;await api('/api/folder',{op:'delete',path:curF});curF=parentOf(curF);load(true)},!curF),
+    b(ic('pencil'),'Rename the selected folder',async()=>{const n=prompt('New name for '+curF,baseOf(curF));if(!n||!n.trim()||n.trim()===baseOf(curF))return;const to=(parentOf(curF)?parentOf(curF)+'/':'')+n.trim();await api('/api/folder',{op:'move',path:curF,to});curF=to;load(true)},!curF),
+    b(ic('trash'),'Delete the selected folder (its projects move up, nothing is deleted from disk)',async()=>{if(!confirm('Delete folder "'+curF+'"?\nIts projects and sub-folders move up one level. Nothing is deleted from disk.'))return;await api('/api/folder',{op:'delete',path:curF});curF=parentOf(curF);load(true)},!curF),
     h('small',{class:'mu fpath'},(CLIP?CLIP.mode+': '+((P.find(p=>p.snap.id==CLIP.ids[0])||{}).name||'')+'  |  ':'')+'in: '+(curF||'top level')))}
 async function chips(){const c=await api('/api/config');const up=c.sonar_status==='UP';
-  const ent=Object.entries(c.found),have=ent.filter(e=>e[1]).length,pop=h('div',{id:'toolpop'},...ent.map(([k,v])=>h('span',{class:'chip'+(v?'':' no'),title:v||'not installed - it installs when a scan needs it, or from Setup'},k+(v?' ✓':' ✗'))));
-  const tb=h('span',{class:'chip'+(have>=5?'':' no'),style:'cursor:pointer',title:'Installed tools - click to see all',onclick:e=>{e.stopPropagation();pop.classList.toggle('show')}},'tools '+have+'/'+ent.length+' ▾');
+  const ent=Object.entries(c.found),have=ent.filter(e=>e[1]).length,pop=h('div',{id:'toolpop'},...ent.map(([k,v])=>h('span',{class:'chip'+(v?'':' no'),title:v||'not installed - it installs when a scan needs it, or from Setup'},[k+' ',ic(v?'check':'x','sm')])));
+  const tb=h('span',{class:'chip'+(have>=5?'':' no'),style:'cursor:pointer',title:'Installed tools - click to see all',onclick:e=>{e.stopPropagation();pop.classList.toggle('show')}},['tools '+have+'/'+ent.length+' ',ic('chevD','sm')]);
   document.onclick=e=>{if(!pop.contains(e.target))pop.classList.remove('show')};
   $('#chips').replaceChildren(tb,pop,
-    h('span',{class:'chip'+(up?'':' no'),style:'cursor:pointer',title:up?'SonarQube server is running':'SonarQube is not running - click to start it or open Setup',onclick:()=>sqClick(c)},'sonarqube server '+(up?'✓':'✗')));
+    h('span',{class:'chip'+(up?'':' no'),style:'cursor:pointer',title:up?'SonarQube server is running':'SonarQube is not running - click to start it or open Setup',onclick:()=>sqClick(c)},['sonarqube server ',ic(up?'check':'x','sm')]));
   $('#ver').title=c.build;return c}
 async function sqClick(c){if(c.sonar_status==='UP')return;await openSetup();if(c.sonar_mode==='docker'||c.sonar_mode==='direct')await startSonar()}
-let sMode=null,sES=null,sN=0,sIds=[];
+let sMode=null,sES=null,sN=0,sIds=[],sWas=false,pDirs=[],pOS='';
 async function openSetup(mode){
   const s=await api('/api/setup'+(mode?'?mode='+mode:''));sMode=s.mode;sIds=[];
   const B=$('#setupBody');
-  const radio=(v,l)=>{const a={type:'radio',name:'smode',value:v};if(s.mode==v)a.checked='';const i=h('input',a);i.onchange=()=>openSetup(v);return h('label',{style:'display:block;margin:3px 0;color:var(--text);font-size:13px'},i,' '+l)};
+  const card=(v,t,d,note)=>h('div',{class:'mcard'+(s.mode==v?' on':''),role:'radio','aria-checked':s.mode==v?'true':'false',tabindex:0,onclick:()=>{if(s.mode!=v)openSetup(v)},
+    onkeydown:e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();if(s.mode!=v)openSetup(v)}}},h('b',{},t),h('span',{},d),...(note?[h('em',{},note)]:[]));
   const low=s.disk.free_pct<15&&s.mode!=='external';
   B.replaceChildren(
     h('div',{},'This computer: '+s.os_label+'  |  Java: '+(s.java||'not found')+'  |  Docker: '+(s.docker?'found':'not found')+'  |  free disk: '+s.disk.free_gb+' GB ('+s.disk.free_pct+'%)'),
     ...(low?[h('div',{class:'bad',style:'margin-top:4px'},'Disk is more than 85% full. SonarQube\'s search engine would normally refuse to start; ScanHub switches its disk check off so it can, but free some space when you can.')]:[]),
-    h('div',{style:'margin-top:10px;color:var(--text)'},'How should SonarQube run? (the scanners are installed directly in every case)'),
-    radio('docker','Docker  - one container, easy to remove'+(s.docker?'':'  (Docker not found: install it first)')),
-    radio('direct','Direct install - download SonarQube (about 1 GB) and run it on this computer, needs Java 17+'),
-    radio('external','I run it myself / it is on another server - ScanHub will not start it (set the URL in Settings)'),
+    h('div',{style:'margin-top:10px;color:var(--text)'},'How should ScanHub run SonarQube and the tools?'),
+    h('div',{class:'mcards'},
+      card('docker','Docker','SonarQube and the tools with an official image run as containers. Easy to remove.',s.docker?'':'Docker not found: install it first'),
+      card('direct','Direct install','Everything is downloaded into the Tools folder next to ScanHub (SonarQube about 1 GB, needs Java 17+, fetched if missing).',''),
+      card('external','I run SonarQube myself','On this or another server. ScanHub will not start it; set the URL in Settings.','')),
     h('div',{style:'margin-top:10px;color:var(--text)'},'Steps (tick what you want ScanHub to do):'),
-    ...s.steps.map(x=>{const can=!!(x.cmd||x.internal);const a={type:'checkbox',id:'st_'+x.id};if(!x.present&&can&&!x.optional)a.checked='';if(!can)a.disabled='';const cb=h('input',a);sIds.push(x.id);
+    ...s.steps.map(x=>{const can=!!(x.cmd||x.internal);const a={type:'checkbox',id:'st_'+x.id};if(!x.present&&can)a.checked='';if(!can)a.disabled='';const cb=h('input',a);sIds.push(x.id);
       return h('div',{class:'srow'},cb,h('div',{},h('span',{},x.title+'  '),h('span',{class:x.present?'ok':'bad'},x.present?'✓ ready':(x.id==='codeql-packs'?'':'✗ missing')),h('span',{id:'ss_'+x.id,class:'muted'}),
         ...(x.id==='aikido'?[h('div',{style:'margin-top:6px'},h('small',{},'Aikido API key: '),(()=>{const k=h('input',{type:'password',id:'aikKey',placeholder:'paste your Aikido API key',style:'width:300px'}),m=h('small',{id:'aikMsg',style:'margin-left:8px'},''),
           b=h('button',{onclick:async()=>{if(!k.value.trim()){m.textContent='paste the key first';return}await api('/api/config',{aikido_key:k.value.trim()});k.value='';m.textContent='saved on this computer';m.style.color='var(--ok,#16a34a)'}},'Save key');
           api('/api/config').then(c=>{if(c.aikido_key_set)m.textContent='(a key is already saved)'}).catch(()=>{});const w=h('span',{});w.append(k,b,m);return w})())]:[]),
-        ...(x.id==='codeql-packs'&&x.cmd?[h('div',{},h('small',{},'packs, comma separated:'),h('input',{type:'text',id:'packs',value:'java',style:'width:260px;margin-top:3px'}))]:[]),
-        ...(x.cmd&&x.id!=='codeql-packs'?[h('small',{},'$ '+(Array.isArray(x.cmd[0])?x.cmd.map(c=>c.join(' ')).join(' && '):x.cmd.join(' ')))]:[]),...(x.internal?[h('small',{},x.id==='sonar-install'?'downloads from binaries.sonarsource.com, checks the checksum, unpacks':(s.mode==='docker'?'docker start / docker run sonarqube:community':'runs the SonarQube start script in the background'))]:[]),
+        ...(x.id==='codeql-packs'?[h('details',{class:'cqpk',style:'margin-top:6px'},h('summary',{style:'font-weight:500;font-size:12.5px'},'Languages ('+s.packs.length+' query packs) - tick the ones you need'),
+          h('table',{style:'width:100%;border-collapse:collapse;margin-top:6px;font-size:12px'},h('tr',{class:'muted',style:'text-align:left'},h('th',{},''),h('th',{},'Pack'),h('th',{},'Language'),h('th',{},'Files'),h('th',{},'What it finds')),
+            ...s.packs.map(pk=>{const a={type:'checkbox',class:'cqp',value:pk.id};if(pk.id==='java')a.checked='';return h('tr',{style:'border-top:1px solid var(--line);vertical-align:top'},
+              h('td',{style:'padding:5px 6px'},h('input',a)),h('td',{style:'padding:5px 6px;font-family:ui-monospace,Menlo,Consolas,monospace'},'codeql/'+pk.id+'-queries'),
+              h('td',{style:'padding:5px 6px;white-space:nowrap'},pk.lang),h('td',{style:'padding:5px 6px'},pk.files),h('td',{style:'padding:5px 6px'},pk.finds))})))]:[]),
+        ...(x.cmd&&x.id!=='codeql-packs'?[h('small',{},'$ '+(Array.isArray(x.cmd[0])?x.cmd.map(c=>c.join(' ')).join(' && '):x.cmd.join(' ')))]:[]),...(x.internal&&x.how?[h('small',{},x.how)]:[]),
         ...(!can&&!x.present?[h('small',{style:'color:var(--warn)'},'install yourself: '+x.manual)]:[])))}));
   if(!$('#dSetup').open)$('#dSetup').showModal();
   $('#sStart').style.display=s.mode==='external'?'none':'';
   connectSetup()}
+async function openPaths(){const t=await api('/api/toolpaths');pOS=t.os;pDirs=[...new Set(t.rows.filter(r=>r.how==='Tools'&&r.dir).map(r=>r.dir))];
+  const cls={Tools:'ok',system:'ok',docker:'ok',missing:'bad'};
+  $('#pBody').replaceChildren(h('div',{},'Tools folder: ',h('code',{},t.tools_dir)),h('div',{style:'margin-top:4px'},'ScanHub runs every tool from these paths (Tools/tools.json), so nothing has to be on PATH. Add them to PATH only if you want to run them yourself.'),
+    h('table',{class:'ptab'},h('tr',{},h('th',{},'Tool'),h('th',{},'From'),h('th',{},'Path')),
+      ...t.rows.map(r=>h('tr',{},h('td',{},r.name),h('td',{class:cls[r.how]||''},r.how),h('td',{},h('code',{},r.how==='docker'?r.value:(r.path||'-')))))));
+  if(!$('#dPaths').open)$('#dPaths').showModal()}
+function cpPaths(){if(!pDirs.length){alert('No tool is installed in the Tools folder yet');return}
+  const line=pOS==='windows'?'setx PATH "%PATH%;'+pDirs.join(';')+'"':'export PATH="'+pDirs.join(':')+':$PATH"';navigator.clipboard.writeText(line).then(()=>alert('Copied:\n'+line))}
 function connectSetup(){
-  if(sES)sES.close();sN=0;$('#slog').replaceChildren();sES=new EventSource('/api/logs?id=_setup&from=0');
+  if(sES)sES.close();sN=0;sWas=false;$('#slog').replaceChildren();sES=new EventSource('/api/logs?id=_setup&from=0');
   sES.addEventListener('log',e=>{const L=$('#slog');JSON.parse(e.data).forEach(([lv,t])=>{if(t==='')return;const d=h('div',{class:'l-'+lv});d.textContent=t;L.append(d)});L.scrollTop=L.scrollHeight});
-  sES.addEventListener('status',e=>{const s=JSON.parse(e.data);sIds.forEach(i=>{const el=$('#ss_'+i);if(el)el.textContent=s.steps[i]?'  ['+s.steps[i]+']':''});$('#sRun').disabled=s.running;$('#sStop').disabled=!s.running;$('#sStart').disabled=s.running;if(!s.running)chips()});
+  sES.addEventListener('status',e=>{const s=JSON.parse(e.data);sIds.forEach(i=>{const el=$('#ss_'+i);if(el)el.textContent=s.steps[i]?'  ['+s.steps[i]+']':''});$('#sRun').disabled=s.running;$('#sStop').disabled=!s.running;$('#sStart').disabled=s.running;if(!s.running){chips();if(sWas&&!$('#dPaths').open)openPaths()}sWas=s.running});
   sES.onerror=()=>{sES.close()}}
 async function runSetup(){const steps=sIds.filter(i=>{const e=$('#st_'+i);return e&&e.checked&&!e.disabled});if(!steps.length){alert('Tick at least one step');return}
-  await api('/api/setup/run',{steps,mode:sMode,packs:($('#packs')||{}).value||'java'})}
+  await api('/api/setup/run',{steps,mode:sMode,packs:[...document.querySelectorAll('.cqp:checked')].map(e=>e.value).join(',')||'java'})}
 async function startSonar(){if(sMode&&sMode!=='external'){await api('/api/config',{sonar_mode:sMode})}await api('/api/sonar/start',{})}
 let xId=null;
 async function openExport(id){xId=id;$('#xMsg').textContent='';const l=await api('/api/toolfiles?id='+id);const box=$('#xFiles');box.replaceChildren();
@@ -2836,14 +3474,14 @@ async function doExport(){const tools=[...document.querySelectorAll('#xFiles inp
   $('#xMsg').textContent='Generating...';$('#xGo').disabled=true;
   try{await api('/api/run',{id:xId,steps:[],report_only:true,opts:{tools,context:+$('#xCtx').value,tol:+$('#xTol').value}})}catch(e){$('#xGo').disabled=false;$('#xMsg').textContent='';return}
   for(let i=0;i<120;i++){await new Promise(r=>setTimeout(r,700));const p=(await api('/api/projects')).find(x=>x.snap.id==xId);if(p&&!p.snap.running){
-    const f=p.snap.files.find(x=>x.endsWith('_combined_report.html'));$('#xMsg').replaceChildren(f?h('a',{href:'/api/file?id='+xId+'&name='+encodeURIComponent(f)+'&view=1',target:'_blank'},'Open the report ↗'):'Done (see the log).');break}}
+    const f=p.snap.files.find(x=>x.endsWith('_combined_report.html'));$('#xMsg').replaceChildren(f?h('a',{href:'/api/file?id='+xId+'&name='+encodeURIComponent(f)+'&view=1',target:'_blank'},['Open the report ',ic('ext','sm')]):'Done (see the log).');break}}
   $('#xGo').disabled=false;load(true)}
 async function closeSetup(){if(sES){sES.close();sES=null}$('#dSetup').close();await api('/api/config',{setup_done:'1'});chips()}
 
 function show(id){
   if(cur!=null)svScroll(true);cur=id;try{id?sessionStorage.setItem('sh-cur',id):sessionStorage.removeItem('sh-cur')}catch(e){}renderList();if(es){es.close();es=null}
   const m=$('#main');const p=P.find(x=>x.snap.id==id);
-  if(!p){m.replaceChildren(P.length?h('div',{class:'empty'},h('div',{class:'big'},'⌁'),h('h2',{},'Select a project'),h('p',{},'Choose a project from the list on the left to see its sources, scan options and reports - or create a new one.'),h('button',{onclick:openNew},'+ New project')):h('div',{class:'empty'},h('div',{class:'big'},'⌁'),h('h2',{},'No project yet'),h('p',{},'Create a project, drop your WAR / JAR / APK and let Semgrep, CodeQL and SonarQube do the rest.'),h('button',{onclick:openNew},'+ New project')));return}
+  if(!p){m.replaceChildren(P.length?h('div',{class:'empty'},h('div',{class:'big'},ic('shield')),h('h2',{},'Select a project'),h('p',{},'Choose a project from the list on the left to see its sources, scan options and reports - or create a new one.'),h('button',{onclick:openNew},'+ New project')):h('div',{class:'empty'},h('div',{class:'big'},ic('shield')),h('h2',{},'No project yet'),h('p',{},'Create a project, drop your WAR / JAR / APK and let Semgrep, CodeQL and SonarQube do the rest.'),h('button',{onclick:openNew},'+ New project')));return}
   const drop=h('div',{id:'drop'},'Drop one or more WAR / JAR / EAR / APK / ZIP files here (or click) - they are added to the sources');
   const fi=h('input',{type:'file',hidden:'',multiple:''});
   drop.onclick=()=>fi.click();fi.onchange=()=>fi.files.length&&upAll(p.snap.id,[...fi.files],drop);
@@ -2859,7 +3497,7 @@ function show(id){
     return h('button',{type:'button',class:'inf',onmouseenter:e=>ftip(e.currentTarget,k,L),onmouseleave:()=>ftipHide(),onfocus:e=>ftip(e.currentTarget,k,L),onblur:()=>ftipHide(),onclick:e=>{e.preventDefault();e.stopPropagation();const x=document.getElementById('lgp');if(x){const same=x.dataset.k===k;x.remove();if(same)return}
       const p=h('div',{id:'lgp',class:'lgp'},h('b',{},k+' supports'),h('div',{},L.join(', ')));p.dataset.k=k;e.currentTarget.parentNode.after(p)}},'i')};
   const cb=(k)=>{const a={type:'checkbox',id:'c_'+k,hidden:''};if(saved.includes(k))a.checked='';const inp=h('input',a);
-    const lab=h('label',{class:'tool'+(a.checked===''?' on':''),id:'tl_'+k,title:k=='snyk'?'Snyk Code uploads the source code to Snyk\'s cloud':k=='aikido'?'Aikido uploads the source code to Aikido\'s cloud':'Click to select / unselect'},inp,h('span',{class:'tk'},'✓'),h('span',{class:'tn'},k),
+    const lab=h('label',{class:'tool'+(a.checked===''?' on':''),id:'tl_'+k,title:k=='snyk'?'Snyk Code uploads the source code to Snyk\'s cloud':k=='aikido'?'Aikido uploads the source code to Aikido\'s cloud':'Click to select / unselect'},inp,h('span',{class:'tk'},ic('check')),h('span',{class:'tn'},k),
       (k=='snyk'||k=='aikido')?h('span',{class:'cloud'},'cloud'):'',h('small',{id:'cl_'+k,class:'ts'},''),lang(k));
     inp.onchange=()=>{selSync(id)};setTimeout(()=>selSync(id),0);return lab};
   m.replaceChildren(
@@ -2873,7 +3511,7 @@ function show(id){
       h('button',{class:'g sm',onclick:()=>selSet(id,k=>['semgrep','codeql','sonarqube'].includes(k)||(((CINFO[id]||{}).langs||[]).some(x=>(REL[k]||[]).includes(x)))),title:'The main scanners plus the tools that match the languages found'},'Recommended'),
       h('button',{class:'g sm',onclick:()=>selSet(id,k=>false),title:'Unselect everything'},'None')),
     h('div',{class:'tools'},...ALLT.map(cb)),
-    h('div',{class:'row'},h('button',{id:'run',onclick:()=>run(id,false)},'▶ Run scan'),h('button',{id:'regen',class:'g',title:'Rebuild the combined report from the results already on disk, without scanning again',onclick:()=>api('/api/run',{id,steps:[],report_only:true})},'↻ Regenerate report'),h('button',{id:'rep',class:'g',onclick:()=>openExport(id)},'Export report…'),h('button',{id:'stop',class:'r',onclick:()=>api('/api/cancel',{id})},'Stop')),
+    h('div',{class:'row'},h('button',{id:'run',onclick:()=>run(id,false)},ic('play'),' Run scan'),h('button',{id:'regen',class:'g',title:'Rebuild the combined report from the results already on disk, without scanning again',onclick:()=>api('/api/run',{id,steps:[],report_only:true})},ic('refresh'),' Regenerate report'),h('button',{id:'rep',class:'g',onclick:()=>openExport(id)},'Export report…'),h('button',{id:'stop',class:'r',onclick:()=>api('/api/cancel',{id})},'Stop')),
     cmdPanel(id)),
   h('section',{class:'card'},h('div',{id:'steps',class:'row'}),h('div',{id:'files',class:'row'}),
     ));
@@ -2896,7 +3534,7 @@ function tstate(c){const T=$('#term');if(!T)return;if(c==='min')T.classList.remo
 let TRO=null;function ensureTerm(){if(!$('#term'))document.body.append(termBox());pad();try{if(!TRO){TRO=new ResizeObserver(()=>pad());TRO.observe($('#term'))}}catch(e){}}addEventListener('resize',()=>pad());
 window.addEventListener('resize',pad);
 function termBox(){
-  if(!$('#showlog'))document.body.append(h('button',{id:'showlog',onclick:()=>{$('#term').classList.remove('hid');$('#showlog').style.display='none'}},'▣ Show log'));
+  if(!$('#showlog'))document.body.append(h('button',{id:'showlog',onclick:()=>{$('#term').classList.remove('hid');$('#showlog').style.display='none'}},ic('terminal'),' Show log'));
   const T=h('div',{id:'term',class:'term',tabindex:'0'},
     h('div',{class:'tbar'},h('span',{class:'dots'},h('i',{class:'r',title:'Hide the log (button bottom-right brings it back)',onclick:()=>tstate('hid')}),h('i',{class:'y',title:'Minimize / restore',onclick:()=>tstate('min')}),h('i',{class:'g',title:'Maximize / restore (Esc)',onclick:()=>tstate('max')})),
       h('b',{},'live log'),h('span',{class:'khint',tabindex:'-1'},'?',h('div',{class:'kpop'},h('b',{},'Log keyboard shortcuts'),h('small',{},'click the log first, then press a key'),h('table',{},...KEYS.map(k=>h('tr',{},h('td',{},h('kbd',{},k[0])),h('td',{},k[1])))))),h('span',{class:'tabs',id:'ttabs'}),h('span',{class:'sp2'}),
@@ -2908,7 +3546,7 @@ function termBox(){
       h('button',{onclick:()=>navigator.clipboard.writeText(LOG.filter(lmatch).map(r=>(r[2]?'['+r[2]+'] ':'')+r[1]).join('\n'))},'Copy'),
       h('button',{onclick:()=>{const a=h('a',{href:URL.createObjectURL(new Blob([LOG.map(r=>(r[2]?'['+r[2]+'] ':'')+r[1]).join('\n')],{type:'text/plain'})),download:'scanhub-log.txt'});a.click()}},'Save'),
       h('button',{onclick:()=>{LOG=[];LTAGS=new Set();LF='all';ltabs();lredraw()}},'Clear')),
-    h('div',{id:'log'}),h('button',{id:'jump',class:'jump',style:'display:none',onclick:()=>{follow=true;const L=$('#log');L.scrollTop=L.scrollHeight;sfol()}},'↓ Latest'),h('div',{class:'tstat'},h('span',{id:'tstat'},'drag the top edge to resize  -  click the log, then press ? for keyboard shortcuts')));
+    h('div',{id:'log'}),h('button',{id:'jump',class:'jump',style:'display:none',onclick:()=>{follow=true;const L=$('#log');L.scrollTop=L.scrollHeight;sfol()}},ic('down','sm'),' Latest'),h('div',{class:'tstat'},h('span',{id:'tstat'},'drag the top edge to resize  -  click the log, then press ? for keyboard shortcuts')));
   T.addEventListener('keydown',tkey);
   const LG=T.querySelector('#log');LG.onscroll=()=>{svScroll();if(RS&&!RS.logDone)return;const near=LG.scrollHeight-LG.scrollTop-LG.clientHeight<30;if(near!==follow){follow=near;sfol()}};
   const rz=h('div',{class:'rsz',title:'Drag to resize'});T.prepend(rz);
@@ -2964,7 +3602,7 @@ function setStatus(s){
   document.body.classList.toggle('busy',!!s.running);
   const st=$('#steps');if(!st)return;
   st.replaceChildren(...STEPS.filter(k=>s.steps[k]).map(k=>h('span',{class:'pill '+s.steps[k]},k+': '+s.steps[k])));
-  const f=$('#files');f.replaceChildren(...(s.files.length?[h('span',{class:'muted'},'Files:')]:[]),...s.files.map(x=>h('a',{href:'/api/file?id='+s.id+'&name='+encodeURIComponent(x)+(x.endsWith('.html')?'&view=1':''),target:'_blank'},x)),...(s.sonar_link?[h('a',{href:s.sonar_link,target:'_blank'},'SonarQube dashboard ↗')]:[]));
+  const f=$('#files');f.replaceChildren(...(s.files.length?[h('span',{class:'muted'},'Files:')]:[]),...s.files.map(x=>h('a',{href:'/api/file?id='+s.id+'&name='+encodeURIComponent(x)+(x.endsWith('.html')?'&view=1':''),target:'_blank'},x)),...(s.sonar_link?[h('a',{href:s.sonar_link,target:'_blank'},['SonarQube dashboard ',ic('ext','sm')])]:[]));
   ['run','rep','regen'].forEach(i=>$('#'+i)&&($('#'+i).disabled=s.running));$('#stop')&&($('#stop').disabled=!s.running)}
 
 function toggleNav(){const r=document.documentElement;if(r.dataset.nav==='c')delete r.dataset.nav;else r.dataset.nav='c';try{localStorage.setItem('sh-nav',r.dataset.nav||'')}catch(e){}}
@@ -2972,7 +3610,7 @@ document.addEventListener('keydown',e=>{if(e.key==='['&&!/INPUT|TEXTAREA|SELECT/
 let uES=null,uCur=null;
 function laterKey(){try{return sessionStorage.getItem('sh-later')}catch(e){return null}}
 async function updPoll(){let s;try{s=await fetch('/api/update').then(r=>r.json())}catch(e){return}
-  uCur=s;const b=$('#updBtn');b.style.display=s.found?'':'none';if(s.found)b.textContent='⬆ Update to v'+s.latest;
+  uCur=s;const b=$('#updBtn');b.style.display=s.found?'':'none';if(s.found)b.replaceChildren(ic('up'),' Update to v'+s.latest);
   if(s.found&&laterKey()!==s.latest&&!document.querySelector('dialog[open]'))showUpd(s)}
 async function showUpd(s){s=s||await fetch('/api/update').then(r=>r.json());uCur=s;
   $('#uTitle').textContent=s.found?'Update available':'Updates';
@@ -3010,7 +3648,7 @@ function cmdPanel(id){
   return d}
 const CINFO={};
 function selSync(id){let n=0;ALLT.forEach(k=>{const i=$('#c_'+k),l=$('#tl_'+k);if(!i)return;if(i.checked)n++;l&&l.classList.toggle('on',i.checked)});
-  const c=$('#selcnt');if(c)c.textContent=n?n+' of '+ALLT.length+' selected':'none selected - pick the tools to run';const r=$('#run');if(r&&!r.disabled||r)r.textContent=n?'▶ Run scan ('+n+')':'▶ Run scan';
+  const c=$('#selcnt');if(c)c.textContent=n?n+' of '+ALLT.length+' selected':'none selected - pick the tools to run';const r=$('#run');if(r)r.replaceChildren(ic('play'),n?' Run scan ('+n+')':' Run scan');
   try{localStorage.setItem('sh-sel-'+id,JSON.stringify(ALLT.filter(k=>($('#c_'+k)||{}).checked)))}catch(e){}}
 function selSet(id,f){ALLT.forEach(k=>{const i=$('#c_'+k);if(i)i.checked=!!f(k)});selSync(id)}
 async function run(id,ro){const all=ALLT;const steps=all.filter(k=>$('#c_'+k).checked);

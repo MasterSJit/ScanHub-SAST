@@ -14,6 +14,21 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.23.0] - 2026-12-17
+Portable tool installer into the Tools folder, Docker mode for the tools, and a new Setup dialog. Details: [docs/changes/0.23.0.md](docs/changes/0.23.0.md)
+### Added
+- Every tool can be downloaded into `Tools/<tool>/` next to ScanHub on macOS, Linux and Windows (GitHub releases, Sonar, Snyk, Adoptium Java 21, Microsoft .NET SDK 8, Python venvs, dotnet tools), with checksums where the tool publishes one.
+- Docker mode: tools with an official image (Semgrep, sonar-scanner, Snyk, Bearer, gosec, Brakeman, PHPStan, Aikido) are pulled and run with `docker run`.
+- `Tools/tools.json` records each tool's path; ScanHub runs tools from there, so PATH is not needed. A tool missing at scan time is installed then.
+- Setup dialog: mode cards, all missing tools ticked, a "Languages" list with the 10 CodeQL query packs (language, files, what each finds), and a "Tool paths" window that opens after a run.
+### Changed
+- Emoji replaced by SVG icons in the sidebar, folders, buttons, chips, log and report link.
+### Fixed
+- Every Setup step showed "runs the SonarQube start script in the background"; each now shows how it really installs.
+- PHP_CodeSniffer showed "download from  into" with no source.
+### Deploy notes
+None. Downloaded tools go to `Tools/` (ignored by git); set `SCANHUB_TOOLS` to put them elsewhere.
+
 ## [0.22.3] - 2026-12-15
 SpotBugs works when the project or folder name has a space.
 ### Changed
