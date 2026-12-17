@@ -9,7 +9,7 @@ Run:  python scanhub.py        (opens http://127.0.0.1:8765)
       python scanhub.py --version
       python scanhub.py --no-install   (skip the first-run install of requirements.txt)
 """
-import base64, csv, hashlib, html, json, os, platform, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time, uuid
+import base64, csv, hashlib, html, io, json, os, platform, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time, uuid
 import urllib.error, urllib.parse, urllib.request, webbrowser, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -31,11 +31,19 @@ def _commit():
     try:
         r = subprocess.run(["git", "-C", str(HERE), "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=3)
         if r.returncode:
-            return "nogit"
+            return _build_file() or "nogit"
         d = subprocess.run(["git", "-C", str(HERE), "status", "--porcelain"], capture_output=True, text=True, timeout=3).stdout.strip()
         return r.stdout.strip() + ("-dirty" if d else "")
     except Exception:
-        return "nogit"
+        return _build_file() or "nogit"
+
+
+def _build_file():
+    """Commit of an install that came from latest.zip (no .git folder)."""
+    try:
+        return (HERE / "BUILD").read_text("utf-8").strip()[:12]
+    except Exception:
+        return ""
 
 
 def version_line():
@@ -2631,10 +2639,14 @@ def run_setup(steps, mode, packs):
 
 
 # ───────────────────────── self-update ─────────────────────────
-# The update source is a small manifest (version.json) that you host anywhere: a web server, a shared folder, a release page.
-# scripts/make-release.sh builds it. Nothing is ever installed without the user pressing "Update now".
-UPD = {"found": False, "latest": "", "notes": "", "checked": "", "error": "", "checking": False}
-ALLOWED_UPDATE = re.compile(r"^(scanhub\.py|VERSION|CHANGELOG\.md|README\.md|tests/[\w\-]+\.py|scripts/[\w\-]+\.sh)$")
+# The update source is a small manifest (version.json). By default it is the "latest" GitHub release, which GitHub Actions
+# rebuilds on every push to main (scripts/make-release.sh + .github/workflows/release.yml): version.json + latest.zip.
+# Settings > Update source can point elsewhere (any URL or folder with a version.json). Nothing is installed until the
+# user presses "Update now".
+DEFAULT_UPDATE_URL = "https://github.com/MasterSJit/ScanHub-SAST/releases/download/latest/version.json"
+UPD = {"found": False, "latest": "", "notes": "", "checked": "", "error": "", "checking": False, "commit": "", "built": ""}
+ALLOWED_UPDATE = re.compile(r"^(scanhub\.py|VERSION|BUILD|CHANGELOG\.md|README\.md|FEATURES\.md|requirements\.txt|tests/[\w\-]+\.py|"
+                            r"scripts/[\w\-]+\.sh|docs/changes/[\w.\-]+\.md)$")
 
 
 def vtuple(v):
@@ -2665,9 +2677,7 @@ def upd_fetch(src, token=None, timeout=30):
 
 
 def upd_manifest_src():
-    s = (CFG.get("update_url") or "").strip()
-    if not s:
-        return ""
+    s = (CFG.get("update_url") or "").strip() or DEFAULT_UPDATE_URL
     if not re.match(r"^https?://|^file:", s) and Path(os.path.expanduser(s)).is_dir():
         return str(Path(os.path.expanduser(s)) / "version.json")
     return s
@@ -2684,17 +2694,17 @@ def upd_join(base, rel):
 
 def check_update(token=None):
     UPD["checking"] = True
+    src = upd_manifest_src()
     try:
-        src = upd_manifest_src()
-        if not src:
-            UPD.update(found=False, error="No update source set. Add one in Settings.")
-            return UPD
         m = json.loads(upd_fetch(src, token).decode("utf-8"))
         latest = str(m["version"])
-        UPD.update(found=vtuple(latest) > vtuple(VERSION), latest=latest, notes=str(m.get("notes", ""))[:4000], error="",
-                   checked=time.strftime("%H:%M"))
+        UPD.update(found=upd_is_newer(m), latest=latest, notes=str(m.get("notes", ""))[:4000], error="", commit=str(m.get("commit", ""))[:12],
+                   built=str(m.get("built", "")), checked=time.strftime("%H:%M"))
     except Fail as e:
-        UPD.update(found=False, error=str(e), checked=time.strftime("%H:%M"))
+        msg = str(e)
+        if src == DEFAULT_UPDATE_URL and "answered 404" in msg:
+            msg = "No build on GitHub yet: the 'latest' release appears after the next push to main has been built."
+        UPD.update(found=False, error=msg, checked=time.strftime("%H:%M"))
     except Exception as e:
         UPD.update(found=False, error=f"Could not read the update manifest: {type(e).__name__}: {e}", checked=time.strftime("%H:%M"))
     finally:
@@ -2702,10 +2712,20 @@ def check_update(token=None):
     return UPD
 
 
+def upd_is_newer(m):
+    """A higher version is newer. The same version with another commit counts too, but only for an install that came from
+    latest.zip (no .git folder), so a developer's checkout is never 'updated' to an older pushed build."""
+    v = vtuple(m.get("version"))
+    if v != vtuple(VERSION):
+        return v > vtuple(VERSION)
+    c = str(m.get("commit", ""))[:12]
+    return bool(c) and not (HERE / ".git").exists() and _build_file() not in ("", c)
+
+
 def update_loop():
     time.sleep(8)
     while True:
-        if CFG.get("update_auto", "1") != "0" and CFG.get("update_url"):
+        if CFG.get("update_auto", "1") != "0":
             check_update()
         time.sleep(6 * 3600)
 
@@ -2725,7 +2745,7 @@ def run_update(token, restart, backup):
         m = json.loads(upd_fetch(src, token).decode("utf-8"))
         new = str(m["version"])
         job.log(f"===== Update {VERSION} -> {new} =====")
-        if vtuple(new) <= vtuple(VERSION):
+        if not upd_is_newer(m):
             raise Fail(f"Already up to date ({VERSION}).")
         files, blobs = m.get("files") or [], {}
         if not any(f.get("path") == "scanhub.py" for f in files):
@@ -2734,8 +2754,23 @@ def run_update(token, restart, backup):
             rel = str(f.get("path", ""))
             if not ALLOWED_UPDATE.match(rel):
                 raise Fail(f"The manifest wants to write '{rel}', which updates are not allowed to touch.")
-            job.log(f"Downloading {rel} ...")
-            blobs[rel] = upd_fetch(upd_join(src, f.get("url") or rel), token, timeout=120)
+        if m.get("zip"):
+            job.log(f"Downloading {m['zip']} ...")
+            zb = upd_fetch(upd_join(src, m["zip"]), token, timeout=300)
+            job.log(f"  {len(zb) // 1024} KB")
+            if not m.get("zip_sha256") or hashlib.sha256(zb).hexdigest() != str(m["zip_sha256"]).lower():
+                raise Fail("Checksum mismatch for the zip. Nothing was installed.")
+            with zipfile.ZipFile(io.BytesIO(zb)) as z:
+                names = set(z.namelist())
+                for f in files:
+                    if f["path"] not in names:
+                        raise Fail(f"{f['path']} is missing from the zip.")
+                    blobs[f["path"]] = z.read(f["path"])
+        else:
+            for f in files:
+                rel = f["path"]
+                job.log(f"Downloading {rel} ...")
+                blobs[rel] = upd_fetch(upd_join(src, f.get("url") or rel), token, timeout=120)
         job.step("download", "done")
         job.step("verify", "running")
         for f in files:
@@ -2864,7 +2899,7 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/api/toolfiles" and q.get("id") in PROJECTS:
             return self.send(tool_files(PROJECTS[q["id"]]))
         if u.path == "/api/update":
-            return self.send({**UPD, "current": VERSION, "source_set": bool(CFG.get("update_url")), "auto": CFG.get("update_auto", "1") != "0",
+            return self.send({**UPD, "current": VERSION, "source_set": True, "source": upd_manifest_src(), "build": _commit(), "auto": CFG.get("update_auto", "1") != "0",
                               "log_len": len(get_job("_update").lines)})
         if u.path == "/api/setup":
             return self.send(setup_info(q.get("mode")))
@@ -2975,7 +3010,7 @@ class H(BaseHTTPRequestHandler):
                 return self.send({"id": pid})
             if u.path == "/api/update/check":
                 return self.send({**check_update(str(b.get("token") or "") or None), "current": VERSION,
-                                  "source_set": bool(CFG.get("update_url"))})
+                                  "source_set": True, "source": upd_manifest_src(), "build": _commit(), "log_len": len(get_job("_update").lines)})
             if u.path == "/api/update/apply":
                 uj = get_job("_update")
                 if uj.running:
@@ -3263,7 +3298,7 @@ label{display:block;margin:12px 0 5px;color:var(--muted);font-size:12px;font-wei
 @media (max-width:820px){:root[data-nav=c] aside{display:none}.wrap{flex-direction:column}aside{width:auto;position:static;height:auto;border-right:0;border-bottom:1px solid var(--line)}main{padding:14px}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
 </style></head><body>
-<header><button class=g id=navBtn onclick="toggleNav()" title="Collapse / expand the sidebar ( [ )"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg></button><div class=brand><div class=logo>S</div><h1>ScanHub</h1></div><span id=chips class=row></span><span class=sp></span><button class=g id=updBtn style="display:none" onclick="showUpd()"><i data-ic=up></i> Update</button><span class=muted id=ver title="About this build">v__VERSION__</span><button class=g id=themeBtn onclick="toggleTheme()" title="Switch light / dark"><svg class=sun viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx=12 cy=12 r=4.2 /><path d="M12 2v2.5M12 19.5V22M4.2 4.2l1.8 1.8M18 18l1.8 1.8M2 12h2.5M19.5 12H22M4.2 19.8L6 18M18 6l1.8-1.8"/></svg><svg class=moon viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a6.7 6.7 0 0 0 9.8 9.8z"/></svg></button><button class=g onclick="openSetup()">Setup</button><button class=g onclick="openSettings()">Settings</button></header>
+<header><button class=g id=navBtn onclick="toggleNav()" title="Collapse / expand the sidebar ( [ )"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg></button><div class=brand><div class=logo>S</div><h1>ScanHub</h1></div><span id=chips class=row></span><span class=sp></span><span class=muted id=ver title="About this build">v__VERSION__</span><button class=g id=themeBtn onclick="toggleTheme()" title="Switch light / dark"><svg class=sun viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx=12 cy=12 r=4.2 /><path d="M12 2v2.5M12 19.5V22M4.2 4.2l1.8 1.8M18 18l1.8 1.8M2 12h2.5M19.5 12H22M4.2 19.8L6 18M18 6l1.8-1.8"/></svg><svg class=moon viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a6.7 6.7 0 0 0 9.8 9.8z"/></svg></button><button class=g onclick="openSetup()">Setup</button><button class=g id=updBtn onclick="checkUpdNow()" title="Check GitHub for a newer ScanHub and update"><i data-ic=up></i> Update</button><button class=g onclick="openSettings()">Settings</button></header>
 <div class=wrap><aside><button id=newBtn onclick="openNew()" title="New project"><span>+</span><span class=lbl> New project</span></button><div id=ftool></div><div id=list></div></aside>
 <main id=main><div class=empty><div class=big><i data-ic=shield></i></div><h2>No project yet</h2><p>Create a project, drop your WAR / JAR / APK and let Semgrep, CodeQL and SonarQube do the rest.</p><button onclick="openNew()">+ New project</button></div></main></div>
 
@@ -3307,7 +3342,7 @@ label{display:block;margin:12px 0 5px;color:var(--muted);font-size:12px;font-wei
 <label>sonar-scanner path</label><input type=text id=sSc><label>jadx path (APK/JAR/WAR decompile)</label><input type=text id=sJx>
 <label>Semgrep rule packs (comma separated)</label><input type=text id=sCfg>
 <label>SonarQube URL</label><input type=text id=sUrl><label>SonarQube token <span id=tokSet class=muted></span></label><input type=password id=sTok placeholder="paste to change"><label>Aikido API key <span id=aikSet class=muted></span></label><input type=password id=sAik placeholder="paste to change (stored only on this computer; sent to Aikido, never logged)"><label>Aikido scanner path (optional)</label><input type=text id=sAikP placeholder="aikido-local-scanner">
-<label>Update source - URL of version.json, or a folder that contains it (see scripts/make-release.sh)</label><input type=text id=sUpd placeholder="https://example.com/scanhub/version.json">
+<label>Update source - leave empty for the official GitHub release (rebuilt on every push), or the URL / folder of another version.json</label><input type=text id=sUpd placeholder="empty = GitHub latest release">
 <label style="display:flex;gap:8px;align-items:center;color:var(--text)"><input type=checkbox id=sClean> Clean up work files (extracted copy, CodeQL database, caches) after every scan</label>
 <label style="display:flex;gap:8px;align-items:center;color:var(--text)"><input type=checkbox id=sUpdAuto> Check for updates automatically</label>
 <div class=row style="margin-top:6px"><button type=button class=g onclick="checkUpdNow(true)">Check now</button><span id=sUpdMsg class=muted></span></div>
@@ -3610,11 +3645,12 @@ document.addEventListener('keydown',e=>{if(e.key==='['&&!/INPUT|TEXTAREA|SELECT/
 let uES=null,uCur=null;
 function laterKey(){try{return sessionStorage.getItem('sh-later')}catch(e){return null}}
 async function updPoll(){let s;try{s=await fetch('/api/update').then(r=>r.json())}catch(e){return}
-  uCur=s;const b=$('#updBtn');b.style.display=s.found?'':'none';if(s.found)b.replaceChildren(ic('up'),' Update to v'+s.latest);
+  uCur=s;const b=$('#updBtn');b.classList.toggle('g',!s.found);b.replaceChildren(ic('up'),s.found?' Update to v'+s.latest:' Update');
   if(s.found&&laterKey()!==s.latest&&!document.querySelector('dialog[open]'))showUpd(s)}
 async function showUpd(s){s=s||await fetch('/api/update').then(r=>r.json());uCur=s;
   $('#uTitle').textContent=s.found?'Update available':'Updates';
-  $('#uBody').replaceChildren(h('div',{style:'color:var(--text)'},s.found?'ScanHub v'+s.current+'  →  v'+s.latest:'You are on v'+s.current+(s.error?'':' - up to date.')),
+  $('#uBody').replaceChildren(h('div',{style:'color:var(--text)'},s.found?'ScanHub v'+s.current+' ('+s.build+')  →  v'+s.latest+(s.commit?' ('+s.commit+(s.built?', built '+s.built:'')+')':''):'You are on v'+s.current+' ('+s.build+')'+(s.error?'':' - up to date.')),
+    h('div',{style:'margin-top:4px;font-size:12px'},'Source: '+(s.source||'')),
     ...(s.error?[h('div',{class:'bad',style:'margin-top:6px'},s.error)]:[]),...(s.found&&s.notes?[h('div',{class:'upd-notes'},s.notes)]:[]),
     h('div',{style:'margin-top:8px;font-size:12px'},'Only update from a source you trust: the update replaces ScanHub\'s own program file. Checksums are verified before anything is installed.'));
   $('#uGo').disabled=!s.found;$('#uTok').classList.remove('need');$('#ulog').replaceChildren();$('#uSteps').replaceChildren();
@@ -3627,7 +3663,7 @@ function connectUpd(from){if(uES)uES.close();uES=new EventSource('/api/logs?id=_
 async function applyUpdate(){$('#uTok').classList.remove('need');await api('/api/update/apply',{token:$('#uTok').value,restart:$('#uRestart').checked,backup:$('#uBackup').checked});connectUpd(uCur.log_len||0)}
 function waitRestart(){let n=0;const t=setInterval(async()=>{n++;try{const v=await fetch('/version',{cache:'no-store'}).then(r=>r.json());if(n>2&&v.version&&uCur&&v.version===uCur.latest){clearInterval(t);location.reload()}}catch(e){}if(n>90)clearInterval(t)},1000)}
 async function checkUpdNow(fromSettings){const m=$('#sUpdMsg');if(fromSettings&&m)m.textContent='checking ...';
-  const s=await api('/api/update/check',{token:$('#uTok').value});uCur=s;await updPoll();
+  const s=await fetch('/api/update/check',{method:'POST',headers:{'X-ScanHub':'1','Content-Type':'application/json'},body:JSON.stringify({token:$('#uTok').value})}).then(r=>r.json());uCur=s;await updPoll();
   if(fromSettings&&m)m.textContent=!s.source_set?'Set the update source first and press Save.':s.error?s.error:(s.found?'v'+s.latest+' is available':'Up to date (v'+s.current+', checked '+s.checked+')');
   if(!fromSettings)await showUpd(s)}
 function closeUpd(){try{if(uCur&&uCur.found)sessionStorage.setItem('sh-later',uCur.latest)}catch(e){}if(uES){uES.close();uES=null}$('#dUpd').close()}

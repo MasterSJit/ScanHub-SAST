@@ -14,6 +14,20 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.24.0] - 2026-12-17
+Self-update from GitHub: every push builds latest.zip, and the Update button installs it and restarts. Details: [docs/changes/0.24.0.md](docs/changes/0.24.0.md)
+### Added
+- GitHub Actions workflow: on every push to main it runs the tests, builds `latest.zip` and `version.json`, and uploads them to the `latest` release.
+- Update button next to Setup, always shown: checks GitHub, shows version and commit, downloads the zip, verifies checksums, replaces the files and restarts.
+- Installs from the zip know their commit (BUILD file), shown in the version line; a newer push with the same version is offered to them.
+### Changed
+- The update source defaults to the GitHub `latest` release; Settings > Update source is only needed for another source.
+### Fixed
+- Updates failed for releases that contained requirements.txt or FEATURES.md (not on the allowed list).
+- Checking for updates showed errors as a browser alert instead of in the update window; a missing GitHub release now says so plainly.
+### Deploy notes
+The first push creates the `latest` release and a `latest` tag. Installs older than 0.24.0 cannot read the new zip release: replace their files with 0.24.0 once by hand (download latest.zip from the release, or git pull). After that the Update button works.
+
 ## [0.23.0] - 2026-12-17
 Portable tool installer into the Tools folder, Docker mode for the tools, and a new Setup dialog. Details: [docs/changes/0.23.0.md](docs/changes/0.23.0.md)
 ### Added

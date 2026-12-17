@@ -1,0 +1,41 @@
+# On every push to main: run the tests, build latest.zip + version.json, and put them on the
+# "latest" release. ScanHub's Update button downloads from that release.
+name: latest build
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: latest-release
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Tests
+        env:
+          SCANHUB_NO_INSTALL: "1"
+        run: python -m unittest discover -s tests -v
+      - name: Build latest.zip
+        run: bash scripts/make-release.sh dist
+      - name: Publish to the "latest" release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VER=$(cat VERSION)
+          git tag -f latest "$GITHUB_SHA"
+          git push -f origin refs/tags/latest
+          if ! gh release view latest >/dev/null 2>&1; then
+            gh release create latest --title "ScanHub latest" --notes "Built on every push to main." --latest
+          fi
+          # zip first, manifest last, so version.json never points at a zip that is not there yet
+          gh release upload latest dist/latest.zip --clobber
+          gh release upload latest dist/version.json --clobber
+          gh release edit latest --title "ScanHub $VER (latest)" \
+            --notes "ScanHub $VER, commit ${GITHUB_SHA::12}. Built automatically on every push to main. Use the Update button in ScanHub, or download latest.zip."

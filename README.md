@@ -41,7 +41,7 @@ Press Export report: pick which tool result files to compare, how many code line
 
 ## Updates
 
-Settings > Update source: put the URL of a `version.json` (or a folder that holds it). ScanHub checks at start and every 6 hours and shows a popup when a newer version exists, with the release notes and a live log. Nothing installs until you press "Update now"; checksums are verified, the old files are backed up to `.scanhub-backup/`, and ScanHub restarts itself. To publish a release: bump the version, then `scripts/make-release.sh` and host the `dist/` folder anywhere.
+Self-update: the **Update** button (next to Setup) checks the `latest` release on GitHub. GitHub Actions (`.github/workflows/release.yml`) runs the tests on every push to main, builds `latest.zip` + `version.json` with `scripts/make-release.sh`, and puts them on that release. Press Update now: ScanHub downloads the zip, checks the zip and every file against SHA-256, keeps the old files in `.scanhub-backup/`, replaces its files and restarts. A newer version is offered; the same version from a newer push is offered too, but only to installs from the zip (not to a git checkout). ScanHub also checks by itself at start and every 6 hours and only asks. Settings > Update source can point to another `version.json` (URL or folder).
 
 ## What you get in the reports folder
 
