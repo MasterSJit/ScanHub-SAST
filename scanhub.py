@@ -5,11 +5,11 @@ Drag & drop a WAR / JAR / EAR / APK / ZIP (or give a folder), then run
 Semgrep -> CodeQL -> SonarQube one by one. Live logs, reports saved to the
 destination folder, then a comparison report (common vs unique findings).
 
-Run:  python scanhub.py        (opens http://127.0.0.1:8765)
+Run:  python scanhub.py        (opens http://127.0.0.1:8765, also reachable on Wi-Fi / LAN with an access key)
       python scanhub.py --version
       python scanhub.py --no-install   (skip the first-run install of requirements.txt)
 """
-import base64, csv, hashlib, html, io, json, os, platform, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time, uuid
+import base64, csv, hashlib, hmac, html, io, json, os, platform, re, shlex, shutil, secrets, signal, socket, subprocess, sys, tempfile, threading, time, uuid
 import urllib.error, urllib.parse, urllib.request, webbrowser, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -64,6 +64,8 @@ DEFAULT_CFG = {
     "auto_clean": "1",  # delete the scan work files (extracted copy, CodeQL database, caches) once a scan finishes
     "sonar_mode": "",  # docker | direct | external ("" = not chosen yet)
     "sonar_home": "~/sonarqube", "setup_done": "",
+    "lan": "1",  # listen on 0.0.0.0 so phones / other PCs on the same Wi-Fi or LAN can open ScanHub (they need lan_key)
+    "lan_key": "",  # access key for other devices, made on first start
     "update_url": "", "update_auto": "1",  # manifest URL / folder, and whether to look for updates by itself
 }
 LOCK = threading.RLock()
@@ -2872,6 +2874,64 @@ def restart_self():
 
 
 CUR_PORT = [PORT]
+LISTEN = ["127.0.0.1"]
+LOOPBACK = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+
+
+def listen_host():
+    """0.0.0.0 (this computer + Wi-Fi / LAN) unless Settings, --local or SCANHUB_HOST say otherwise."""
+    if os.environ.get("SCANHUB_HOST"):
+        return os.environ["SCANHUB_HOST"]
+    if "--local" in sys.argv[1:]:
+        return "127.0.0.1"
+    return "0.0.0.0" if CFG.get("lan", "1") != "0" else "127.0.0.1"
+
+
+_IPS = [0.0, []]
+
+
+def lan_ips():
+    """IPv4 addresses of this computer on its networks (Wi-Fi, Ethernet), cached for 30 s."""
+    if time.time() - _IPS[0] < 30:
+        return _IPS[1]
+    ips = []
+    try:  # the address the default route would use; a UDP connect sends nothing
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as u:
+            u.connect(("10.255.255.255", 1))
+            ips.append(u.getsockname()[0])
+    except OSError:
+        pass
+    try:
+        ips += [a[4][0] for a in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)]
+    except OSError:
+        pass
+    _IPS[:] = [time.time(), list(dict.fromkeys(i for i in ips if not i.startswith(("127.", "169.254.", "0."))))]
+    return _IPS[1]
+
+
+def lan_key():
+    if not CFG.get("lan_key"):
+        CFG["lan_key"] = secrets.token_urlsafe(9)
+        jsave(CFG_FILE, CFG)
+    return CFG["lan_key"]
+
+
+def lan_urls():
+    return [f"http://{ip}:{CUR_PORT[0]}" for ip in lan_ips()] if LISTEN[0] != "127.0.0.1" else []
+
+
+def lan_names():
+    n = socket.gethostname().lower()
+    return {*lan_ips(), n, n.split(".")[0] + ".local"}
+
+
+LOGIN_HTML = """<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>ScanHub</title>
+<style>body{font:15px system-ui,sans-serif;background:#0b0f17;color:#e6e9ef;display:grid;place-items:center;min-height:100vh;margin:0}
+form{background:#121826;padding:26px;border-radius:16px;width:min(340px,90vw);border:1px solid #232b3b}input,button{width:100%;box-sizing:border-box;padding:10px 12px;
+border-radius:10px;border:1px solid #2b3447;background:#0b0f17;color:inherit;font:inherit;margin-top:10px}button{background:#6d7cff;border:0;cursor:pointer}
+p{color:#98a2b3;font-size:13px}.bad{color:#f87171}</style><form method=post action=/login><b>ScanHub</b><p>This ScanHub runs on another computer.
+Enter its access key (shown in its terminal and in Settings on that computer).</p>__MSG__<input type=password name=key autofocus autocomplete=current-password
+placeholder="access key"><button>Open ScanHub</button></form>"""
 
 
 # ───────────────────────── web server ─────────────────────────
@@ -2895,15 +2955,49 @@ class H(BaseHTTPRequestHandler):
     def err(self, msg, code=400):
         self.send({"error": msg}, code=code)
 
+    def is_local(self):
+        return self.client_address[0] in LOOPBACK
+
+    def has_key(self):
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == "sh_key" and CFG.get("lan_key") and hmac.compare_digest(v, CFG["lan_key"]):
+                return True
+        return False
+
     def guard(self):
-        host = (self.headers.get("Host") or "").split(":")[0]
-        if host not in ("127.0.0.1", "localhost"):
+        host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]").lower()
+        local = self.is_local()
+        lan = LISTEN[0] != "127.0.0.1"
+        # Host check stops DNS-rebinding pages; other devices may use this computer's IP or name
+        if host not in ("127.0.0.1", "localhost") and not (lan and host in lan_names()):
             self.err("bad host", 403)
             return False
+        if not local:  # another device on the network: needs the access key
+            path = urllib.parse.urlparse(self.path).path
+            if path == "/login":
+                self.login()
+                return False
+            if not self.has_key():
+                if self.command == "GET" and path == "/":
+                    self.send(LOGIN_HTML.replace("__MSG__", ""), "text/html")
+                else:
+                    self.err("access key needed - open ScanHub's main page to enter it", 401)
+                return False
         if self.command == "POST" and self.headers.get("X-ScanHub") != "1":
             self.err("bad request", 403)
             return False
         return True
+
+    def login(self):
+        if self.command != "POST":
+            return self.send(LOGIN_HTML.replace("__MSG__", ""), "text/html")
+        n = min(int(self.headers.get("Content-Length") or 0), 4096)
+        key = urllib.parse.parse_qs(self.rfile.read(n).decode("utf-8", "replace")).get("key", [""])[0].strip()
+        if CFG.get("lan_key") and hmac.compare_digest(key, CFG["lan_key"]):
+            return self.send(b"", "text/plain", 303, {"Location": "/", "Set-Cookie": f"sh_key={key}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000"})
+        time.sleep(1)  # slow down guessing
+        self.send(LOGIN_HTML.replace("__MSG__", "<p class=bad>Wrong key.</p>"), "text/html", 401)
 
     def body_json(self):
         n = int(self.headers.get("Content-Length") or 0)
@@ -2916,7 +3010,9 @@ class H(BaseHTTPRequestHandler):
         q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
         if u.path == "/":
             return self.send(INDEX.replace("__VERSION__", VERSION), "text/html")
-        if u.path == "/version":  # server only listens on 127.0.0.1 and guard() checks the Host header
+        if u.path == "/version":  # this computer only (no version for other devices: fingerprinting)
+            if not self.is_local():
+                return self.err("not found", 404)
             return self.send({"version": VERSION, "build": version_line()})
         if u.path == "/api/folders":
             return self.send(sorted(set(FOLDERS)))
@@ -2924,7 +3020,10 @@ class H(BaseHTTPRequestHandler):
             heal_folders()
             return self.send([{**p, "snap": snapshot(i)} for i, p in PROJECTS.items()])
         if u.path == "/api/config":
-            c = {k: v for k, v in CFG.items() if k not in ("sonar_token", "aikido_key")}
+            c = {k: v for k, v in CFG.items() if k not in ("sonar_token", "aikido_key", "lan_key")}
+            c["lan_urls"], c["lan_on"] = lan_urls(), LISTEN[0] != "127.0.0.1"
+            c["lan_key"] = lan_key() if self.is_local() else ""  # only shown on this computer
+            c["local"] = self.is_local()
             c["sonar_token_set"] = bool(CFG["sonar_token"])
             c["aikido_key_set"] = bool(CFG["aikido_key"])
             c["found"] = {k: tool_label(find_tool(k)) for k in ("semgrep", "codeql", "sonar", "jadx", "snyk", "bearer", *EXTRA)}
@@ -2999,6 +3098,8 @@ class H(BaseHTTPRequestHandler):
                 return self.send({"ok": True})
             if u.path == "/api/config":
                 for k in DEFAULT_CFG:
+                    if k == "lan_key" or (k == "lan" and not self.is_local()):  # network access is changed only on this computer
+                        continue
                     if k in b and (k not in ("sonar_token", "aikido_key") or b[k]):
                         CFG[k] = str(b[k]).strip()
                 jsave(CFG_FILE, CFG)
@@ -3216,7 +3317,7 @@ INDEX = r"""<!doctype html><html><head><meta charset=utf-8><title>ScanHub</title
 body{margin:0;font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,system-ui,sans-serif;background:var(--bg);color:var(--text);-webkit-font-smoothing:antialiased;transition:background .3s,color .3s;
  background-image:radial-gradient(900px 500px at 8% -10%,var(--blob1),transparent 60%),radial-gradient(800px 500px at 100% 0%,var(--blob2),transparent 60%);background-attachment:fixed}
 header,aside,.card,input,textarea,button,dialog,.proj,#log,.chip{transition:background-color .3s,border-color .3s,color .3s,box-shadow .25s,transform .2s var(--ease)}
-header{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:12px;padding:10px 18px;background:var(--glass);backdrop-filter:saturate(1.5) blur(14px);-webkit-backdrop-filter:saturate(1.5) blur(14px);border-bottom:1px solid var(--line)}
+header{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:12px;padding:10px 18px;background:var(--glass);;border-bottom:1px solid var(--line)}
 header::after{content:"";position:absolute;left:0;bottom:-1px;height:2px;width:100%;opacity:0;background:linear-gradient(90deg,transparent,var(--a1),var(--a2),transparent);background-size:50% 100%;background-repeat:no-repeat;transition:opacity .3s}
 body.busy header::after{opacity:1;animation:sweep 1.3s linear infinite}
 @keyframes sweep{from{background-position:-60% 0}to{background-position:160% 0}}
@@ -3225,7 +3326,7 @@ header h1{font-size:16px;margin:0;font-weight:650;letter-spacing:.2px}header .sp
 .chip{font-size:12px;padding:3px 10px;border-radius:999px;background:var(--okbg);color:var(--ok);border:1px solid transparent;font-weight:500}.chip:hover{transform:translateY(-1px)}
 #chips{position:relative;flex-wrap:wrap}#toolpop{display:none;position:absolute;top:calc(100% + 8px);left:0;z-index:20;width:min(420px,88vw);padding:12px;gap:6px;flex-wrap:wrap;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:0 12px 40px #0004}#toolpop.show{display:flex}
 .chip.no{background:var(--badbg);color:var(--bad)}.chip[onclick],.chip[style*=pointer]{cursor:pointer}
-.chip.no[style*=pointer]{animation:ping 2.4s ease-out infinite}@keyframes ping{0%{box-shadow:0 0 0 0 var(--badbg)}70%{box-shadow:0 0 0 8px transparent}100%{box-shadow:0 0 0 0 transparent}}
+.chip.no[style*=pointer]{animation:ping 2.4s ease-out 4}@keyframes ping{0%{box-shadow:0 0 0 0 var(--badbg)}70%{box-shadow:0 0 0 8px transparent}100%{box-shadow:0 0 0 0 transparent}}
 .wrap{display:flex;min-height:calc(100vh - 53px)}
 aside{width:250px;flex:none;border-right:1px solid var(--line);padding:14px;background:var(--glass);position:sticky;top:53px;height:calc(100vh - 53px);overflow:auto}
 main{flex:1;padding:20px 24px 40px;display:flex;flex-direction:column;gap:16px;min-width:0;max-width:1200px}
@@ -3239,7 +3340,7 @@ button{white-space:nowrap}button:disabled{opacity:.45;cursor:default}button:focu
 input[type=text],input[type=password],textarea{width:100%;padding:9px 11px;background:var(--in);border:1px solid var(--line);color:var(--text);border-radius:10px;font:inherit}
 input[type=text]:focus,input[type=password]:focus,textarea:focus{border-color:var(--a1);box-shadow:0 0 0 3px var(--glow);outline:none}
 input[type=checkbox],input[type=radio]{accent-color:var(--a1);width:15px;height:15px;vertical-align:-3px;cursor:pointer}
-.proj{position:relative;padding:10px 12px 10px 16px;border-radius:12px;cursor:pointer;margin-top:8px;border:1px solid var(--line);background:var(--card);animation:rise .4s var(--ease) both}
+.proj{position:relative;padding:10px 12px 10px 16px;border-radius:12px;cursor:pointer;margin-top:8px;border:1px solid var(--line);background:var(--card);animation:rise .4s var(--ease) both}#list.ready .proj{animation:none}
 .proj:hover{transform:translateX(3px);border-color:var(--line2);box-shadow:var(--shadow)}
 .proj::before{content:"";position:absolute;left:0;top:10px;bottom:10px;width:3px;border-radius:3px;background:transparent;transition:background .25s}
 .fold{display:flex;align-items:center;gap:6px;padding:7px 10px;border-radius:10px;cursor:pointer;margin-top:6px;border:1px dashed var(--line);user-select:none}.fold:hover{border-color:var(--line2)}.fold.on{border-color:var(--a1);border-style:solid}.fold .nm{flex:1;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.fold small{opacity:.7}.fold .arw{width:12px;opacity:.7}
@@ -3262,7 +3363,7 @@ aside{overflow-x:hidden;transition:width .32s var(--ease),padding .32s var(--eas
 :root[data-nav=c] #ftool{display:none}:root[data-nav=c] aside{width:74px;padding:14px 12px}:root[data-nav=c] .proj .meta,:root[data-nav=c] #newBtn .lbl{display:none}
 :root[data-nav=c] .proj{justify-content:center;padding:9px 6px}:root[data-nav=c] .proj::before{display:none}
 #navBtn{padding:7px 9px;line-height:0}#navBtn svg{width:18px;height:18px}
-#updBtn{animation:ping 2.4s ease-out infinite;box-shadow:none}
+#updBtn:not(.g){animation:ping 2.4s ease-out 4;box-shadow:none}
 .upd-notes{max-height:170px;overflow:auto;white-space:pre-wrap;background:var(--in);border:1px solid var(--line);border-radius:10px;padding:10px 12px;font:12px/1.5 ui-monospace,Menlo,Consolas,monospace;color:var(--text);margin-top:8px}
 .need{border-color:var(--warn)!important;box-shadow:0 0 0 3px var(--warnbg)!important}
 .card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:16px 18px;box-shadow:var(--shadow);display:flex;flex-direction:column;gap:12px;animation:rise .5s var(--ease) both}
@@ -3313,7 +3414,7 @@ body{padding-bottom:var(--dock,0px)}
 .ln.k-hit{border-left-color:#a78bfa;color:#ddd6fe}.ln.k-ok{border-left-color:#22c55e;color:#86efac}.ln.l-out{color:var(--logt)}
 .tstat{display:flex;gap:14px;padding:5px 12px;font-size:11px;color:var(--logt);border-top:1px solid var(--line);background:#0002}#showlog{position:fixed;right:16px;bottom:16px;z-index:30;display:none;box-shadow:0 6px 24px #0006}
 #log:empty::before{content:"No output yet. Press Run scan: every line each tool prints shows here, tagged and coloured per tool.";color:#64748b}
-#log>div,#slog>div,#ulog>div{animation:fadein .25s ease both}@keyframes fadein{from{opacity:0;transform:translateX(-4px)}to{opacity:1;transform:none}}
+#log>div,#slog>div,#ulog>div{animation:fadein .25s ease}#log,#slog,#ulog{contain:content}#log>.ln{content-visibility:auto;contain-intrinsic-size:auto 18px}@keyframes fadein{from{opacity:0;transform:translateX(-4px)}to{opacity:1;transform:none}}
 .l-err{color:var(--bad)}.l-warn{color:var(--warn)}.l-step{color:var(--info);font-weight:700;margin-top:6px}.l-cmd{color:var(--code)}
 ::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-thumb{background:var(--line2);border-radius:10px;border:2px solid transparent;background-clip:content-box}::-webkit-scrollbar-thumb:hover{background:var(--muted);background-clip:content-box;border:2px solid transparent}
 .srow{display:flex;gap:10px;align-items:flex-start;margin:8px 0;color:var(--text);padding:8px 10px;border-radius:10px;transition:background .2s}.srow:hover{background:var(--in)}
@@ -3328,7 +3429,7 @@ a{color:var(--info);text-decoration:none;border-bottom:1px solid transparent;tra
 details>summary{cursor:pointer;font-weight:600;list-style:none;display:flex;align-items:center;gap:8px;user-select:none}details>summary::before{content:"";width:12px;height:12px;flex:none;background:var(--muted);-webkit-mask:var(--m-chev) center/contain no-repeat;mask:var(--m-chev) center/contain no-repeat;transition:transform .25s var(--ease)}details[open]>summary::before{transform:rotate(90deg)}
 details>summary::-webkit-details-marker{display:none}
 dialog{background:var(--card);color:var(--text);border:1px solid var(--line2);border-radius:18px;width:min(520px,94vw);padding:20px 22px;box-shadow:0 30px 80px rgba(0,0,0,.45)}
-dialog[open]{animation:dpop .28s var(--ease)}dialog::backdrop{background:rgba(5,8,14,.55);backdrop-filter:blur(5px);animation:fadebd .25s ease}
+dialog[open]{animation:dpop .28s var(--ease)}dialog::backdrop{background:rgba(5,8,14,.6);animation:fadebd .25s ease}
 @keyframes dpop{from{opacity:0;transform:translateY(14px) scale(.96)}to{opacity:1;transform:none}}@keyframes fadebd{from{opacity:0}to{opacity:1}}
 dialog>form>b:first-child{font-size:16px;font-weight:650}
 label{display:block;margin:12px 0 5px;color:var(--muted);font-size:12px;font-weight:500}.muted{color:var(--muted)}
@@ -3388,6 +3489,8 @@ label{display:block;margin:12px 0 5px;color:var(--muted);font-size:12px;font-wei
 <label style="display:flex;gap:8px;align-items:center;color:var(--text)"><input type=checkbox id=sClean> Clean up work files (extracted copy, CodeQL database, caches) after every scan</label>
 <label style="display:flex;gap:8px;align-items:center;color:var(--text)"><input type=checkbox id=sUpdAuto> Check for updates automatically</label>
 <div class=row style="margin-top:6px"><button type=button class=g onclick="checkUpdNow(true)">Check now</button><span id=sUpdMsg class=muted></span></div>
+<label style="display:flex;gap:8px;align-items:center;color:var(--text)"><input type=checkbox id=sLan> Let phones and other computers on my Wi-Fi / network open ScanHub (they need the access key; restart ScanHub to apply)</label>
+<div class=muted id=sLanInfo style="font-size:12px;margin-top:4px"></div>
 <label>About this build</label><div class=muted id=sBuild></div>
 <div class=row style="margin-top:14px;justify-content:flex-end"><button class=g onclick="dSet.close()">Close</button><button onclick="saveSettings()">Save</button></div></form></dialog>
 
@@ -3449,7 +3552,8 @@ setInterval(()=>{if(!RS)return;if(RS.id!=cur){RS=null;return}const m=$('#main'),
   if(!RS.mainDone&&m){m.scrollTop=RS.main;if(Math.abs(m.scrollTop-RS.main)<3||late)RS.mainDone=true}
   if(!RS.logDone&&L){if(RS.bottom)RS.logDone=true;else{L.scrollTop=RS.log;if(Math.abs(L.scrollTop-RS.log)<3||late)RS.logDone=true}}
   if(RS.mainDone&&RS.logDone)RS=null},120);
-async function load(keep){P=await api('/api/projects');FL=await api('/api/folders');renderList();if(cur&&!P.find(p=>p.snap.id==cur))cur=null;if(!keep){let sv=null;try{sv=sessionStorage.getItem('sh-cur')}catch(e){}show(cur||(sv&&P.find(p=>p.snap.id==sv)?sv:null))}}
+let LSIG='';
+async function load(keep){P=await api('/api/projects');FL=await api('/api/folders');const sig=JSON.stringify([P,FL,cur]);if(!keep||sig!==LSIG){LSIG=sig;renderList()}if(cur&&!P.find(p=>p.snap.id==cur))cur=null;if(!keep){let sv=null;try{sv=sessionStorage.getItem('sh-cur')}catch(e){}show(cur||(sv&&P.find(p=>p.snap.id==sv)?sv:null))}}
 let FL=[],curF='',CLIP=null;
 const FOLD=()=>{try{return new Set(JSON.parse(localStorage.getItem('sh-fold')||'[]'))}catch(e){return new Set()}},setFold=x=>{try{localStorage.setItem('sh-fold',JSON.stringify([...x]))}catch(e){}};
 const parentOf=f=>f.includes('/')?f.slice(0,f.lastIndexOf('/')):'',baseOf=f=>f.slice(f.lastIndexOf('/')+1);
@@ -3475,7 +3579,7 @@ function renderList(){const l=$('#list'),col=FOLD(),rows=[];
     for(const p of P.filter(p=>(p.folder||'')===f))rows.push(projRow(p,d))};
   walk('',0);
   if(!P.length&&!FL.length)rows.push(h('small',{class:'mu'},'No projects yet'));
-  l.replaceChildren(...rows);dz(l,'');tool()}
+  l.replaceChildren(...rows);dz(l,'');tool();if(!l.classList.contains('ready'))setTimeout(()=>l.classList.add('ready'),700)}
 function tool(){const t=$('#ftool');if(!t)return;const b=(txt,tip,fn,dis)=>{const x=h('button',{class:'g sm',title:tip,onclick:fn},txt);if(dis)x.disabled=true;return x};
   const sel=cur&&P.find(p=>p.snap.id==cur);
   t.replaceChildren(
@@ -3594,7 +3698,7 @@ function show(id){
     ));
   rsPrep(id);setStatus(p.snap);n=0;LOG=[];LF='all';LQ='';LTAGS=new Set();ensureTerm();ltabs();lredraw();connect(id)}
 
-let LOG=[],LF='all',LQ='',LTAGS=new Set();
+let LOG=[],LF='all',LQ='',LTAGS=new Set();const LMAX=1500;  // lines kept on screen (layout cost grows with every line); LOG keeps the rest for search, filters and copy
 const TCOL={prepare:'#94a3b8',semgrep:'#38bdf8',codeql:'#4ade80',sonarqube:'#fbbf24',snyk:'#c084fc',bearer:'#f472b6',report:'#2dd4bf'};
 const tcol=t=>TCOL[t]||('hsl('+([...t].reduce((a,c)=>a+c.charCodeAt(0)*7,0)%360)+',70%,65%)');
 function kcls(lv,t){if(lv!=='out'&&lv!=='info')return '';if(/\b(error|fail(ed|ure)?|exception|traceback|fatal|denied|cannot)\b/i.test(t))return ' k-err';if(/\bwarn(ing)?\b/i.test(t))return ' k-warn';if(/\b(finding|vulnerab\w*|issues?)\b/i.test(t))return ' k-hit';if(/\b(done|finished|success\w*|completed?|✓)\b/i.test(t))return ' k-ok';return ''}
@@ -3602,8 +3706,16 @@ function lineEl(r){const d=h('div',{class:'ln l-'+r[0]+kcls(r[0],r[1])});if(r[2]
 const lmatch=r=>(LF==='all'||r[2]===LF)&&(!LQ||r[1].toLowerCase().includes(LQ));
 function ltabs(){const t=$('#ttabs');if(!t)return;t.replaceChildren(...['all',...LTAGS].map(k=>{const b=h('button',{class:LF===k?'on':'',onclick:()=>{LF=k;ltabs();lredraw()}},k);if(k!=='all')b.style.borderColor=tcol(k);return b}))}
 function sfol(){const c=$('#fol'),j=$('#jump');if(c)c.checked=follow;if(j)j.style.display=follow?'none':'block'}
-function lredraw(){const L=$('#log');if(!L)return;const keep=L.scrollTop;L.replaceChildren(...LOG.filter(lmatch).slice(-4000).map(lineEl));L.scrollTop=follow?L.scrollHeight:keep;lstat()}
-function lstat(){const e=$('#tstat');if(!e)return;const er=LOG.filter(r=>r[0]==='err'||kcls(r[0],r[1])===' k-err').length,w=LOG.filter(r=>r[0]==='warn'||kcls(r[0],r[1])===' k-warn').length;e.textContent=LOG.length+' lines  |  '+er+' errors  |  '+w+' warnings'+(LF!=='all'?'  |  showing: '+LF:'')}
+function lredraw(){LQ_=[];const L=$('#log');if(!L)return;const keep=L.scrollTop;L.replaceChildren(...LOG.filter(lmatch).slice(-LMAX).map(lineEl));L.scrollTop=follow?L.scrollHeight:keep;lstat()}
+let LSC={a:null,n:0,e:0,w:0},LST=0,LQ_=[],LQN=false,LFT=0;
+// new log lines are added once per frame (one layout + one scroll), and not at all while the tab is hidden
+function lflush(){if(LFT||document.hidden)return;LFT=requestAnimationFrame(()=>{LFT=0;const L=$('#log');if(!L){LQ_=[];return}
+  const q=LQ_.length>LMAX?LQ_.slice(-LMAX):LQ_;LQ_=[];if(q.length){const f=document.createDocumentFragment();q.forEach(r=>f.append(lineEl(r)));L.append(f)}
+  let x=L.childElementCount-LMAX;while(x-->0)L.firstChild.remove();if(LQN){LQN=false;ltabs()}lstat0();if(follow)L.scrollTop=L.scrollHeight})}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)lflush()});
+function lstat(){if(LST)return;LST=requestAnimationFrame(()=>{LST=0;lstat0()})}
+function lstat0(){const e=$('#tstat');if(!e)return;if(LSC.a!==LOG||LSC.n>LOG.length)LSC={a:LOG,n:0,e:0,w:0};
+  for(let i=LSC.n;i<LOG.length;i++){const r=LOG[i],k=kcls(r[0],r[1]);if(r[0]==='err'||k===' k-err')LSC.e++;else if(r[0]==='warn'||k===' k-warn')LSC.w++}LSC.n=LOG.length;const er=LSC.e,w=LSC.w;e.textContent=LOG.length+' lines'+(LOG.length>LMAX?' (last '+LMAX+' shown, search finds all)':'')+'  |  '+er+' errors  |  '+w+' warnings'+(LF!=='all'?'  |  showing: '+LF:'')}
 function pad(){const T=$('#term'),R=document.documentElement.style;R.setProperty('--dock',(T&&!T.classList.contains('hid'))?(T.offsetHeight+8)+'px':'0px');const H=document.querySelector('header');if(H)R.setProperty('--hh',H.offsetHeight+'px')}
 try{new ResizeObserver(()=>pad()).observe(document.querySelector('header'))}catch(e){}
 addEventListener('load',pad);
@@ -3670,8 +3782,8 @@ async function tkey(e){
 function connect(id){
   if(es)es.close();es=new EventSource('/api/logs?id='+id+'&from='+n);
   es.addEventListener('log',e=>{const L=$('#log');if(!L)return;const rows=JSON.parse(e.data);n+=rows.length;
-    let newTag=false;rows.forEach(r=>{if(r[1]==='')return;LOG.push(r);if(r[2]&&!LTAGS.has(r[2])){LTAGS.add(r[2]);newTag=true}if(lmatch(r))L.append(lineEl(r))});
-    if(LOG.length>20000)LOG=LOG.slice(-15000);while(L.childElementCount>5000)L.firstChild.remove();if(newTag)ltabs();lstat();if(follow)L.scrollTop=L.scrollHeight});
+    rows.forEach(r=>{if(r[1]==='')return;LOG.push(r);if(r[2]&&!LTAGS.has(r[2])){LTAGS.add(r[2]);LQN=true}if(lmatch(r))LQ_.push(r)});
+    if(LOG.length>20000)LOG=LOG.slice(-15000);lflush()});
   es.addEventListener('status',e=>{if(cur==id)setStatus(JSON.parse(e.data))});
   es.onerror=()=>{es.close();setTimeout(()=>cur==id&&connect(id),2000)}}
 
@@ -3749,8 +3861,10 @@ function setPending(fs){pending=fs.length?fs:null;nd.textContent=pending?'Select
 async function createProject(){const d=await api('/api/project',{name:$('#nName').value,dest:$('#nDest').value,source:$('#nPath').value,folder:curF});dNew.close();if(curF){const c=FOLD();c.delete(curF);setFold(c)}
   await load(1);cur=d.id;if(pending)await upAll(d.id,pending,null);await load(1);show(d.id)}
 
-async function openSettings(){const c=await chips();sSem.value=c.semgrep;sCq.value=c.codeql;sSc.value=c.sonar_scanner;sJx.value=c.jadx;sCfg.value=c.semgrep_configs;sUrl.value=c.sonar_url;sTok.value='';tokSet.textContent=c.sonar_token_set?'(saved)':'(not set)';sAik.value='';aikSet.textContent=c.aikido_key_set?'(saved)':'(not set)';sAikP.value=c.aikido||'';sBuild.textContent=c.build;sUpd.value=c.update_url||'';sUpdAuto.checked=c.update_auto!=='0';sClean.checked=c.auto_clean!=='0';$('#sUpdMsg').textContent='';dSet.showModal()}
-async function saveSettings(){await api('/api/config',{semgrep:sSem.value,codeql:sCq.value,sonar_scanner:sSc.value,jadx:sJx.value,semgrep_configs:sCfg.value,sonar_url:sUrl.value,sonar_token:sTok.value,aikido_key:sAik.value,aikido:sAikP.value,update_url:sUpd.value,update_auto:sUpdAuto.checked?'1':'0',auto_clean:sClean.checked?'1':'0'});updPoll();dSet.close();chips()}
+async function openSettings(){const c=await chips();sSem.value=c.semgrep;sCq.value=c.codeql;sSc.value=c.sonar_scanner;sJx.value=c.jadx;sCfg.value=c.semgrep_configs;sUrl.value=c.sonar_url;sTok.value='';tokSet.textContent=c.sonar_token_set?'(saved)':'(not set)';sAik.value='';aikSet.textContent=c.aikido_key_set?'(saved)':'(not set)';sAikP.value=c.aikido||'';sBuild.textContent=c.build;sUpd.value=c.update_url||'';sUpdAuto.checked=c.update_auto!=='0';sClean.checked=c.auto_clean!=='0';$('#sUpdMsg').textContent='';sLan.checked=c.lan!=='0';sLan.disabled=!c.local;
+  $('#sLanInfo').replaceChildren(...(!c.local?['Network access can only be changed on the computer that runs ScanHub.']:!c.lan_on?['Now: this computer only.']:
+    [c.lan_urls.length?'Open from another device: ':'Listening on all networks, no address found yet. ',...c.lan_urls.flatMap(u=>[h('code',{},u),'  ']),h('br'),'Access key: ',h('code',{},c.lan_key)]));dSet.showModal()}
+async function saveSettings(){await api('/api/config',{semgrep:sSem.value,codeql:sCq.value,sonar_scanner:sSc.value,jadx:sJx.value,semgrep_configs:sCfg.value,sonar_url:sUrl.value,sonar_token:sTok.value,aikido_key:sAik.value,aikido:sAikP.value,update_url:sUpd.value,update_auto:sUpdAuto.checked?'1':'0',auto_clean:sClean.checked?'1':'0',...(sLan.disabled?{}:{lan:sLan.checked?'1':'0'})});updPoll();dSet.close();chips()}
 document.querySelector('aside').addEventListener('scroll',()=>svScroll());$('#main').addEventListener('scroll',()=>svScroll());addEventListener('pagehide',()=>svScroll(true));
 chips().then(c=>{if(!c.setup_done)openSetup()});load();setInterval(()=>load(1),5000);setInterval(chips,15000);setTimeout(updPoll,12000);setInterval(updPoll,60000);
 </script></body></html>"""
@@ -3877,7 +3991,9 @@ def console_key(ch):
         webbrowser.open(f"http://127.0.0.1:{CUR_PORT[0]}")
         print("  Opened the browser.")
     elif ch == "p":
-        print(f"  http://127.0.0.1:{CUR_PORT[0]}   (local only)")
+        print(f"  http://127.0.0.1:{CUR_PORT[0]}   (this computer)")
+        for u in lan_urls():
+            print(f"  {u}   (Wi-Fi / LAN, access key: {lan_key()})")
     elif ch == "v":
         print("  " + version_line())
     elif ch == "u":
@@ -3954,18 +4070,31 @@ def main():
     HOME.mkdir(parents=True, exist_ok=True)
     ensure_requirements()
     srv, port = None, PORT
+    host = listen_host()
     for port in range(PORT, PORT + 20):  # first free port from PORT upward
         try:
-            srv = Server(("127.0.0.1", port), H)
+            with socket.socket() as t:  # 0.0.0.0 can bind next to a server on 127.0.0.1:port; do not start a second ScanHub there
+                t.settimeout(0.3)
+                if t.connect_ex(("127.0.0.1", port)) == 0:
+                    raise OSError("in use")
+            srv = Server((host, port), H)
             break
         except OSError:
             print(f"Port {port} is in use, trying {port + 1} ...")
     if not srv:
         sys.exit(f"No free port in {PORT}-{PORT + 19}. Set SCANHUB_PORT to another number.")
-    CUR_PORT[0] = port
+    CUR_PORT[0], LISTEN[0] = port, host
     threading.Thread(target=update_loop, daemon=True).start()
     url = f"http://127.0.0.1:{port}"
     print(f"{version_line()} running at {url}  (Ctrl+C to stop)")
+    if host != "127.0.0.1":
+        lan_key()
+        for u in lan_urls():
+            print(f"  Wi-Fi / LAN: {u}   access key: {CFG['lan_key']}")
+        if not lan_urls():
+            print("  Wi-Fi / LAN: listening on all networks, but no network address was found yet")
+    else:
+        print("  This computer only (Settings > Network access, or start without --local, to allow other devices)")
     if sys.stdin and sys.stdin.isatty() and not os.environ.get("SCANHUB_NO_KEYS"):
         print("  Keys here: s stop - k kill - l list - r restart - o open browser - u update - q quit - ? help   (no Enter needed)")
         threading.Thread(target=console_keys, daemon=True).start()

@@ -8,9 +8,15 @@ One Python file, no packages to install (Python 3.8+). Works on Windows and Mac.
 python scanhub.py          (Mac: python3 scanhub.py)
 python scanhub.py --version
 python scanhub.py --no-install   (skip the first-run install below)
+python scanhub.py --local        (this computer only, not on Wi-Fi / LAN)
 ```
 
-Opens http://127.0.0.1:8765 (local only).
+Opens http://127.0.0.1:8765. ScanHub listens on 0.0.0.0, so phones and other computers on the same Wi-Fi / LAN can open it too:
+the terminal prints the network address (for example `http://192.168.1.44:8765`) and an **access key**. Other devices get a
+login page and need that key (kept 30 days in a cookie); this computer needs none. The key and network addresses are also in
+Settings > Network access (only on this computer), where network access can be switched off (restart to apply).
+`SCANHUB_HOST=127.0.0.1` does the same as `--local`. macOS may ask once whether Python may accept incoming connections: allow it for
+other devices to connect. Anyone with the key can run scans and commands on this computer, so share it only with people you trust.
 
 Keys in that terminal (no Enter needed): `s` stop scans, `k` kill them forcefully, `l` list projects, `r` restart ScanHub, `o` open the browser, `u` check for update, `q` quit, `?` help.
 

@@ -14,6 +14,26 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.26.0] - 2026-12-19
+ScanHub can be opened from phones and other computers on the same Wi-Fi / LAN, protected by an access key. Details: [docs/changes/0.26.0.md](docs/changes/0.26.0.md)
+### Added
+- Listens on 0.0.0.0 by default; the terminal prints the Wi-Fi / LAN address and an access key. Other devices see a login page and need the key; this computer needs none.
+- Settings > Network access: shows the network addresses and key (only on this computer) and can switch network access off. `--local` or `SCANHUB_HOST` also choose the address.
+### Security
+- Other devices must send the access key (HttpOnly, SameSite=Strict cookie); the key cannot be read or changed by them; `/version` answers only this computer; the Host check still blocks DNS-rebinding pages.
+### Deploy notes
+macOS may ask once to allow incoming connections for Python. Start with `--local` (or untick Settings > Network access) to keep the old local-only behaviour.
+
+## [0.25.1] - 2026-12-17
+The web UI stays responsive during long scans and with big logs. Details: [docs/changes/0.25.1.md](docs/changes/0.25.1.md)
+### Changed
+- The log shows the last 1500 lines (the rest stays for search, filters, Copy and Save); new lines are added once per frame and not at all while the tab is hidden.
+- Error / warning counters under the log are counted as lines arrive instead of rescanning the whole log each time.
+- The project list is only rebuilt when something changed, and its rows animate only on first load.
+- Removed the live blur behind the header and dialogs; the Update button and red chips pulse a few times instead of forever; log lines no longer keep finished animations.
+### Deploy notes
+None. Restart ScanHub (after running scans finish) to load the new page.
+
 ## [0.25.0] - 2026-12-17
 A tool can have both a Docker image and a Tools/ copy; each scan uses the one that can run now. Details: [docs/changes/0.25.0.md](docs/changes/0.25.0.md)
 ### Added
