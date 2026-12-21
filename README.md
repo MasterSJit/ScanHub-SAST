@@ -18,6 +18,11 @@ Settings > Network access (only on this computer), where network access can be s
 `SCANHUB_HOST=127.0.0.1` does the same as `--local`. macOS may ask once whether Python may accept incoming connections: allow it for
 other devices to connect. Anyone with the key can run scans and commands on this computer, so share it only with people you trust.
 
+Behind **Cloudflare Tunnel** (`cloudflared`), nginx or another reverse proxy, point it at `http://127.0.0.1:8765` (`--local` is
+enough). Visitors through the domain get the same login page and need the access key, even though the tunnel connects from this
+computer: only a direct `127.0.0.1` / `localhost` request with no proxy headers skips the key. On a server without a screen, the key
+is printed at start and kept as `lan_key` in `~/.scanhub/config.json`.
+
 Keys in that terminal (no Enter needed): `s` stop scans, `k` kill them forcefully, `l` list projects, `r` restart ScanHub, `o` open the browser, `u` check for update, `q` quit, `?` help.
 
 Full feature list: [FEATURES.md](FEATURES.md).

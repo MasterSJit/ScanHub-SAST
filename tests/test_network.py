@@ -48,8 +48,30 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(self.get("/")[0], 200)
         self.assertEqual(self.get("/version")[0], 200)
 
-    def test_foreign_host_refused(self):
-        self.assertEqual(self.get("/", host="evil.example")[0], 403)
+    def test_foreign_host_needs_key(self):  # DNS-rebinding page or tunnel domain: login page, no data
+        st, body = self.get("/", host="evil.example")
+        self.assertEqual(st, 200)
+        self.assertIn(b"access key", body)
+        self.assertEqual(self.get("/api/projects", host="evil.example")[0], 401)
+        self.assertEqual(self.get("/version", host="evil.example")[0], 401)
+
+    def test_tunnel_needs_key_then_works(self):  # cloudflared connects from 127.0.0.1 with the public Host
+        tun = {"Cf-Connecting-Ip": "203.0.113.9", "Cf-Visitor": '{"scheme":"https"}'}
+        self.assertEqual(self.get("/api/projects", host="scan.example.com", headers=tun)[0], 401)
+        self.assertEqual(self.get("/api/projects", headers=tun)[0], 401)  # proxy header with localhost Host
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        c.request("POST", "/login", body="key=" + sh.lan_key(),
+                  headers={"Host": "scan.example.com", "Content-Type": "application/x-www-form-urlencoded", **tun})
+        r = c.getresponse(); r.read()
+        self.assertEqual(r.status, 303)
+        cookie = r.getheader("Set-Cookie")
+        self.assertIn("Secure", cookie)
+        ck = {"Cookie": cookie.split(";")[0], **tun}
+        self.assertEqual(self.get("/api/projects", host="scan.example.com", headers=ck)[0], 200)
+        st, body = self.get("/api/config", host="scan.example.com", headers=ck)
+        self.assertEqual(st, 200)
+        self.assertIn(b'"lan_key": ""', body)  # key never shown through the tunnel
+        self.assertEqual(self.get("/version", host="scan.example.com", headers=ck)[0], 404)
 
     def test_key_cannot_be_set_over_api(self):
         old = sh.lan_key()

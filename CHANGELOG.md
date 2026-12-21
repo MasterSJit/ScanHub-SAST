@@ -14,6 +14,15 @@ One line: what this version is about.
 ### Deploy notes
 ```
 
+## [0.26.1] - 2026-12-21
+ScanHub works behind Cloudflare Tunnel (cloudflared) and reverse proxies instead of answering "bad host". Details: [docs/changes/0.26.1.md](docs/changes/0.26.1.md)
+### Fixed
+- Opening ScanHub through a domain (cloudflared, nginx, Caddy) gave `{"error": "bad host"}`; any host name now gets the login page and works with the access key.
+### Security
+- Visitors through a tunnel or proxy always need the access key, even though the tunnel connects from 127.0.0.1: "this computer" now means a loopback connection with a localhost Host and no proxy headers. The key cookie is marked Secure over HTTPS.
+### Deploy notes
+None. The access key is printed in the terminal at start and kept as `lan_key` in `~/.scanhub/config.json`.
+
 ## [0.26.0] - 2026-12-19
 ScanHub can be opened from phones and other computers on the same Wi-Fi / LAN, protected by an access key. Details: [docs/changes/0.26.0.md](docs/changes/0.26.0.md)
 ### Added

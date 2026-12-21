@@ -2876,6 +2876,7 @@ def restart_self():
 CUR_PORT = [PORT]
 LISTEN = ["127.0.0.1"]
 LOOPBACK = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+PROXY_HEADERS = ("Cf-Connecting-Ip", "Cf-Ray", "X-Forwarded-For", "X-Forwarded-Host", "X-Real-Ip", "Forwarded")
 
 
 def listen_host():
@@ -2920,11 +2921,6 @@ def lan_urls():
     return [f"http://{ip}:{CUR_PORT[0]}" for ip in lan_ips()] if LISTEN[0] != "127.0.0.1" else []
 
 
-def lan_names():
-    n = socket.gethostname().lower()
-    return {*lan_ips(), n, n.split(".")[0] + ".local"}
-
-
 LOGIN_HTML = """<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>ScanHub</title>
 <style>body{font:15px system-ui,sans-serif;background:#0b0f17;color:#e6e9ef;display:grid;place-items:center;min-height:100vh;margin:0}
 form{background:#121826;padding:26px;border-radius:16px;width:min(340px,90vw);border:1px solid #232b3b}input,button{width:100%;box-sizing:border-box;padding:10px 12px;
@@ -2955,8 +2951,14 @@ class H(BaseHTTPRequestHandler):
     def err(self, msg, code=400):
         self.send({"error": msg}, code=code)
 
+    def host(self):
+        return (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]").lower()
+
     def is_local(self):
-        return self.client_address[0] in LOOPBACK
+        """This computer itself: loopback client, a localhost Host, and no proxy/tunnel headers.
+        cloudflared, nginx and similar connect from 127.0.0.1 too, so their visitors are remote."""
+        return (self.client_address[0] in LOOPBACK and self.host() in ("127.0.0.1", "localhost", "::1")
+                and not any(self.headers.get(h) for h in PROXY_HEADERS))
 
     def has_key(self):
         for part in (self.headers.get("Cookie") or "").split(";"):
@@ -2966,14 +2968,9 @@ class H(BaseHTTPRequestHandler):
         return False
 
     def guard(self):
-        host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]").lower()
-        local = self.is_local()
-        lan = LISTEN[0] != "127.0.0.1"
-        # Host check stops DNS-rebinding pages; other devices may use this computer's IP or name
-        if host not in ("127.0.0.1", "localhost") and not (lan and host in lan_names()):
-            self.err("bad host", 403)
-            return False
-        if not local:  # another device on the network: needs the access key
+        # Any host name works (LAN IP, Cloudflare Tunnel / reverse-proxy domain); only this computer
+        # skips the key, so a DNS-rebinding page (foreign Host) gets the login page like any visitor
+        if not self.is_local():  # another device, tunnel or proxy: needs the access key
             path = urllib.parse.urlparse(self.path).path
             if path == "/login":
                 self.login()
@@ -2989,13 +2986,16 @@ class H(BaseHTTPRequestHandler):
             return False
         return True
 
+    def https(self):
+        return "https" in (self.headers.get("X-Forwarded-Proto") or "") + (self.headers.get("Cf-Visitor") or "")
+
     def login(self):
         if self.command != "POST":
             return self.send(LOGIN_HTML.replace("__MSG__", ""), "text/html")
         n = min(int(self.headers.get("Content-Length") or 0), 4096)
         key = urllib.parse.parse_qs(self.rfile.read(n).decode("utf-8", "replace")).get("key", [""])[0].strip()
         if CFG.get("lan_key") and hmac.compare_digest(key, CFG["lan_key"]):
-            return self.send(b"", "text/plain", 303, {"Location": "/", "Set-Cookie": f"sh_key={key}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000"})
+            return self.send(b"", "text/plain", 303, {"Location": "/", "Set-Cookie": f"sh_key={key}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000" + ("; Secure" if self.https() else "")})
         time.sleep(1)  # slow down guessing
         self.send(LOGIN_HTML.replace("__MSG__", "<p class=bad>Wrong key.</p>"), "text/html", 401)
 
